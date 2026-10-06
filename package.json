@@ -1,0 +1,9 @@
+{
+  "name": "codeguard-ai",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "worker",
+    "packages/*"
+  ]
+}
