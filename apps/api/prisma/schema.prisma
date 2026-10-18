@@ -7,11 +7,101 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum ReviewStatus {
+  queued
+  processing
+  completed
+  failed
+}
+
+enum Severity {
+  critical
+  warning
+  suggestion
+  optimization
+}
+
+enum FindingCategory {
+  security
+  bug
+  performance
+  quality
+  maintainability
+}
+
 model User {
-  id                String   @id @default(uuid())
-  email             String   @unique
-  passwordHash      String
-  githubId          String?  @unique
-  githubAccessToken String?
-  createdAt         DateTime @default(now())
+  id                   String       @id @default(uuid())
+  email                String       @unique
+  passwordHash         String
+  githubId             String?      @unique
+  githubAccessToken    String?
+  githubRefreshToken   String?
+  githubTokenExpiresAt DateTime?
+  createdAt            DateTime     @default(now())
+  repositories         Repository[]
+}
+
+model Repository {
+  id           String        @id @default(uuid())
+  userId       String
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  githubRepoId String
+  owner        String
+  name         String
+  fullName     String
+  createdAt    DateTime      @default(now())
+  pullRequests PullRequest[]
+
+  @@unique([userId, githubRepoId])
+  @@index([userId])
+}
+
+model PullRequest {
+  id           String     @id @default(uuid())
+  repositoryId String
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  number       Int
+  title        String
+  author       String
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  reviews      Review[]
+
+  @@unique([repositoryId, number])
+}
+
+model Review {
+  id                   String       @id @default(uuid())
+  pullRequestId        String
+  pullRequest          PullRequest  @relation(fields: [pullRequestId], references: [id], onDelete: Cascade)
+  status               ReviewStatus @default(queued)
+  score                Int?
+  summary              String?
+  securityScore        Int?
+  qualityScore         Int?
+  performanceScore     Int?
+  maintainabilityScore Int?
+  errorMessage         String?
+  createdAt            DateTime     @default(now())
+  completedAt          DateTime?
+  findings             Finding[]
+
+  @@index([pullRequestId])
+  @@index([status])
+}
+
+model Finding {
+  id             String          @id @default(uuid())
+  reviewId       String
+  review         Review          @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  severity       Severity
+  category       FindingCategory
+  title          String
+  file           String
+  line           Int?
+  description    String
+  recommendation String
+  suggestedFix   String?
+
+  @@index([reviewId])
 }

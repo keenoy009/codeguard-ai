@@ -121,7 +121,23 @@ router.get("/github/callback", async (req, res) => {
     { headers: { Accept: "application/json" } }
   );
 
-  const githubAccessToken = tokenResponse.data.access_token;
+  const tokenData = tokenResponse.data;
+
+  if (!tokenData.access_token) {
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: "GITHUB_TOKEN_EXCHANGE_FAILED",
+        message: tokenData.error_description ?? "GitHub did not return an access token",
+      },
+    });
+  }
+
+  const githubAccessToken = tokenData.access_token as string;
+  const githubRefreshToken = (tokenData.refresh_token ?? null) as string | null;
+  const githubTokenExpiresAt = tokenData.expires_in
+    ? new Date(Date.now() + Number(tokenData.expires_in) * 1000)
+    : null;
 
   const githubUserResponse = await axios.get("https://api.github.com/user", {
     headers: { Authorization: `Bearer ${githubAccessToken}` },
@@ -133,7 +149,9 @@ router.get("/github/callback", async (req, res) => {
     where: { id: userId },
     data: {
       githubId: String(githubUser.id),
-      githubAccessToken: githubAccessToken,
+      githubAccessToken,
+      githubRefreshToken,
+      githubTokenExpiresAt,
     },
   });
 
