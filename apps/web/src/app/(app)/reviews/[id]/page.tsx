@@ -1,0 +1,512 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { apiFetch, ApiError } from "@/lib/api";
+import { Finding, FindingCategory, ReviewDetail, Severity } from "@/lib/types";
+import { PrFile } from "@/lib/diff";
+import { scoreTone, timeAgo } from "@/lib/format";
+import DiffViewer, { DiffFocus } from "@/components/DiffViewer";
+
+const SEVERITY_STYLE: Record<Severity, { badge: string; border: string; label: string }> = {
+  critical: { badge: "bg-red-500/15 text-red-300", border: "border-l-red-500", label: "Critical" },
+  warning: { badge: "bg-amber-500/15 text-amber-300", border: "border-l-amber-400", label: "Warning" },
+  suggestion: { badge: "bg-sky-500/15 text-sky-300", border: "border-l-sky-400", label: "Suggestion" },
+  optimization: { badge: "bg-emerald-500/15 text-emerald-300", border: "border-l-emerald-400", label: "Optimization" },
+};
+
+const SEVERITY_CARDS: { key: Severity; label: string; tone: string }[] = [
+  { key: "critical", label: "Critical", tone: "border-red-500/30 bg-red-500/10 text-red-300" },
+  { key: "warning", label: "Warnings", tone: "border-amber-400/30 bg-amber-400/10 text-amber-300" },
+  { key: "suggestion", label: "Suggestions", tone: "border-sky-400/30 bg-sky-400/10 text-sky-300" },
+  { key: "optimization", label: "Optimizations", tone: "border-emerald-400/30 bg-emerald-400/10 text-emerald-300" },
+];
+
+const CATEGORY_LABELS: Record<FindingCategory, string> = {
+  security: "Security",
+  bug: "Bugs",
+  performance: "Performance",
+  quality: "Code quality",
+  maintainability: "Maintainability",
+};
+
+const CATEGORY_COLORS: Record<FindingCategory, string> = {
+  security: "#f87171",
+  bug: "#fb923c",
+  performance: "#fbbf24",
+  quality: "#38bdf8",
+  maintainability: "#a78bfa",
+};
+
+function barTone(score: number): string {
+  if (score >= 80) return "bg-emerald-400";
+  if (score >= 60) return "bg-amber-400";
+  return "bg-red-400";
+}
+
+function Card({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="rounded-xl border border-white/10 bg-white/[0.03] p-5">
+      <h2 className="mb-4 text-sm font-semibold text-slate-200">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function ScoreRing({ score }: { score: number }) {
+  const r = 52;
+  const c = 2 * Math.PI * r;
+
+  return (
+    <div className="relative h-36 w-36 shrink-0">
+      <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
+        <circle cx="60" cy="60" r={r} fill="none" stroke="currentColor" strokeWidth="10" className="text-white/10" />
+        <circle
+          cx="60"
+          cy="60"
+          r={r}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="10"
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={c * (1 - score / 100)}
+          className={scoreTone(score)}
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <span className="text-4xl font-semibold text-white">{score}</span>
+        <span className="text-xs text-slate-500">/100</span>
+      </div>
+    </div>
+  );
+}
+
+function CategoryDonut({ findings }: { findings: Finding[] }) {
+  const total = findings.length;
+  if (total === 0) {
+    return <p className="text-sm text-slate-500">No findings to break down.</p>;
+  }
+
+  const counts = (Object.keys(CATEGORY_LABELS) as FindingCategory[])
+    .map((cat) => ({ cat, count: findings.filter((f) => f.category === cat).length }))
+    .filter((item) => item.count > 0);
+
+  const r = 40;
+  const c = 2 * Math.PI * r;
+  const segments = counts.map((item, i) => ({
+    ...item,
+    start: counts.slice(0, i).reduce((sum, x) => sum + x.count, 0),
+  }));
+
+  return (
+    <div className="flex items-center gap-4">
+      <svg viewBox="0 0 100 100" className="h-24 w-24 shrink-0 -rotate-90">
+        {segments.map((s) => {
+          const len = (s.count / total) * c;
+          return (
+            <circle
+              key={s.cat}
+              cx="50"
+              cy="50"
+              r={r}
+              fill="none"
+              stroke={CATEGORY_COLORS[s.cat]}
+              strokeWidth="14"
+              strokeDasharray={`${len} ${c - len}`}
+              strokeDashoffset={-(s.start / total) * c}
+            />
+          );
+        })}
+      </svg>
+      <ul className="min-w-0 space-y-1.5 text-xs">
+        {counts.map(({ cat, count }) => (
+          <li key={cat} className="flex items-center gap-2 whitespace-nowrap">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: CATEGORY_COLORS[cat] }} />
+            <span className="text-slate-300">{CATEGORY_LABELS[cat]}</span>
+            <span className="ml-auto pl-2 text-slate-500">
+              {Math.round((count / total) * 100)}%
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard can be blocked by the browser; nothing else to do
+    }
+  }
+
+  return (
+    <button
+      onClick={copy}
+      className="rounded-md border border-white/10 px-2 py-1 text-xs text-slate-300 transition hover:bg-white/10"
+    >
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+}
+
+function FindingCard({
+  finding,
+  dismissed,
+  onToggleDismiss,
+  onView,
+}: {
+  finding: Finding;
+  dismissed: boolean;
+  onToggleDismiss: () => void;
+  onView?: () => void;
+}) {
+  const sev = SEVERITY_STYLE[finding.severity];
+
+  return (
+    <article
+      className={`rounded-xl border border-white/10 border-l-4 bg-white/[0.03] p-5 ${sev.border} ${
+        dismissed ? "opacity-50" : ""
+      }`}
+    >
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className={`rounded-md px-2 py-0.5 font-medium ${sev.badge}`}>{sev.label}</span>
+        <span className="rounded-md bg-white/5 px-2 py-0.5 text-slate-300">
+          {CATEGORY_LABELS[finding.category]}
+        </span>
+        <span className="font-mono text-slate-500">
+          {finding.file}
+          {finding.line !== null && `:${finding.line}`}
+        </span>
+        <div className="ml-auto flex items-center gap-1">
+          {onView && (
+            <button
+              onClick={onView}
+              className="rounded-md px-2 py-1 text-indigo-300 transition hover:bg-indigo-500/15"
+            >
+              View in diff
+            </button>
+          )}
+          <button
+            onClick={onToggleDismiss}
+            className="rounded-md px-2 py-1 text-slate-500 transition hover:bg-white/10 hover:text-slate-200"
+          >
+            {dismissed ? "Restore" : "Dismiss"}
+          </button>
+        </div>
+      </div>
+
+      <h3 className="mt-3 text-base font-semibold text-slate-100">{finding.title}</h3>
+
+      <p className="mt-2 text-sm leading-relaxed text-slate-300">{finding.description}</p>
+
+      <div className="mt-4">
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          Recommendation
+        </p>
+        <p className="mt-1 text-sm leading-relaxed text-slate-300">{finding.recommendation}</p>
+      </div>
+
+      {finding.suggestedFix && (
+        <div className="mt-4">
+          <div className="mb-1.5 flex items-center justify-between">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Suggested fix
+            </p>
+            <CopyButton text={finding.suggestedFix} />
+          </div>
+          <pre className="overflow-x-auto rounded-lg border border-white/10 bg-black/40 p-3 font-mono text-xs leading-relaxed text-emerald-200">
+            {finding.suggestedFix}
+          </pre>
+        </div>
+      )}
+    </article>
+  );
+}
+
+export default function ReviewPage() {
+  const params = useParams<{ id: string }>();
+  const id = params.id;
+
+  const [review, setReview] = useState<ReviewDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [showDismissed, setShowDismissed] = useState(false);
+  const [files, setFiles] = useState<PrFile[] | null>(null);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [focus, setFocus] = useState<DiffFocus | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await apiFetch<{ review: ReviewDetail }>(`/api/reviews/${id}`);
+      setReview(data.review);
+      setError(null);
+    } catch (err) {
+      setError(
+        err instanceof ApiError && err.code === "REVIEW_NOT_FOUND"
+          ? "This review could not be found."
+          : err instanceof ApiError
+            ? err.message
+            : "Could not load this review"
+      );
+    }
+  }, [id]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const pending = review?.status === "queued" || review?.status === "processing";
+
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [pending, load]);
+
+  const reviewStatus = review?.status;
+  const repoOwner = review?.repository.owner;
+  const repoName = review?.repository.name;
+  const prNumber = review?.pullRequest.number;
+
+  useEffect(() => {
+    if (reviewStatus !== "completed" || !repoOwner || !repoName || prNumber === undefined) return;
+
+    let cancelled = false;
+    apiFetch<{ files: PrFile[] }>(
+      `/api/repositories/${repoOwner}/${repoName}/pulls/${prNumber}/files`
+    )
+      .then((data) => {
+        if (!cancelled) setFiles(data.files);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setFilesError(
+          err instanceof ApiError && err.code === "GITHUB_RECONNECT_REQUIRED"
+            ? "Reconnect GitHub to see the code changes."
+            : "Could not load the code changes."
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reviewStatus, repoOwner, repoName, prNumber]);
+
+  function toggleDismiss(findingId: string) {
+    setDismissed((prev) => {
+      const next = new Set(prev);
+      if (next.has(findingId)) next.delete(findingId);
+      else next.add(findingId);
+      return next;
+    });
+  }
+
+  function viewInDiff(f: Finding) {
+    setFocus({ file: f.file, line: f.line, key: Date.now() });
+    document
+      .getElementById("diff-viewer")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  if (error) {
+    return (
+      <div className="mx-auto max-w-5xl">
+        <Link href="/reviews" className="text-xs text-slate-500 hover:text-slate-300">
+          &larr; All reviews
+        </Link>
+        <p className="mt-4 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+          {error}
+        </p>
+      </div>
+    );
+  }
+
+  if (!review) {
+    return <p className="text-sm text-slate-500">Loading review...</p>;
+  }
+
+  const { pullRequest: pr, repository, findings } = review;
+  const counts = SEVERITY_CARDS.map((s) => ({
+    ...s,
+    count: findings.filter((f) => f.severity === s.key).length,
+  }));
+  const visibleFindings = findings.filter((f) => showDismissed || !dismissed.has(f.id));
+  const reviewSeconds =
+    review.completedAt !== null
+      ? Math.max(
+          1,
+          Math.round(
+            (new Date(review.completedAt).getTime() - new Date(review.createdAt).getTime()) / 1000
+          )
+        )
+      : null;
+
+  const categoryRows = [
+    { label: "Security", value: review.categoryScores.security },
+    { label: "Code quality", value: review.categoryScores.quality },
+    { label: "Performance", value: review.categoryScores.performance },
+    { label: "Maintainability", value: review.categoryScores.maintainability },
+  ];
+
+  return (
+    <div className="mx-auto max-w-5xl">
+      <Link href="/reviews" className="text-xs text-slate-500 hover:text-slate-300">
+        &larr; All reviews
+      </Link>
+
+      <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold text-white">
+            <span className="text-slate-500">#{pr.number}</span> {pr.title}
+          </h1>
+          <p className="mt-1 text-sm text-slate-400">
+            {pr.author} · {repository.fullName} · {timeAgo(review.createdAt)}
+            {reviewSeconds !== null && ` · reviewed in ${reviewSeconds}s`}
+          </p>
+        </div>
+        <a
+          href={`https://github.com/${repository.fullName}/pull/${pr.number}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="rounded-lg border border-white/10 px-3 py-2 text-sm text-slate-200 transition hover:bg-white/5"
+        >
+          View on GitHub
+        </a>
+      </div>
+
+      {pending && (
+        <div className="mt-6 animate-pulse rounded-xl border border-indigo-400/30 bg-indigo-500/10 p-5 text-sm text-indigo-200">
+          Review in progress. This page updates by itself when it&apos;s done.
+        </div>
+      )}
+
+      {review.status === "failed" && (
+        <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 p-5 text-sm text-red-300">
+          This review failed{review.errorMessage ? `: ${review.errorMessage}` : "."}
+        </div>
+      )}
+
+      {review.status === "completed" && review.score !== null && (
+        <>
+          <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <Card title="AI review score">
+              <div className="flex items-center justify-center">
+                <ScoreRing score={review.score} />
+              </div>
+            </Card>
+
+            <Card title="Findings">
+              <div className="grid grid-cols-2 gap-2">
+                {counts.map((c) => (
+                  <div key={c.key} className={`rounded-lg border p-3 text-center ${c.tone}`}>
+                    <div className="text-2xl font-semibold">{c.count}</div>
+                    <div className="text-[11px]">{c.label}</div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
+            <Card title="Category scores">
+              <ul className="space-y-3">
+                {categoryRows.map((row) => (
+                  <li key={row.label}>
+                    <div className="mb-1 flex justify-between text-xs">
+                      <span className="text-slate-300">{row.label}</span>
+                      <span className="text-slate-500">{row.value ?? "-"}</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white/10">
+                      <div
+                        className={`h-1.5 rounded-full ${barTone(row.value ?? 0)}`}
+                        style={{ width: `${row.value ?? 0}%` }}
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+
+            <Card title="Findings by category">
+              <CategoryDonut findings={findings} />
+            </Card>
+          </div>
+
+          {review.summary && (
+            <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] p-5">
+              <h2 className="text-sm font-semibold text-slate-200">AI summary</h2>
+              <p className="mt-2 text-sm leading-relaxed text-slate-300">{review.summary}</p>
+              <p className="mt-3 text-xs text-slate-500">
+                AI-generated suggestions can be wrong or incomplete. Verify them before acting.
+              </p>
+            </div>
+          )}
+
+          <section id="diff-viewer" className="mt-4 scroll-mt-4">
+            <h2 className="mb-3 text-sm font-semibold text-slate-200">Code changes</h2>
+            {filesError && (
+              <p className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-200">
+                {filesError}
+              </p>
+            )}
+            {!files && !filesError && (
+              <p className="text-sm text-slate-500">Loading code changes...</p>
+            )}
+            {files && files.length === 0 && (
+              <p className="rounded-xl border border-dashed border-white/10 p-6 text-center text-sm text-slate-500">
+                This pull request has no changed files.
+              </p>
+            )}
+            {files && files.length > 0 && (
+              <DiffViewer files={files} findings={findings} focus={focus} />
+            )}
+          </section>
+
+          <div className="mt-8 flex items-center justify-between">
+            <h2 className="text-base font-semibold text-white">
+              AI comments{" "}
+              <span className="ml-1 rounded-full bg-white/10 px-2 py-0.5 text-xs text-slate-300">
+                {findings.length}
+              </span>
+            </h2>
+            {dismissed.size > 0 && (
+              <button
+                onClick={() => setShowDismissed((v) => !v)}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                {showDismissed ? "Hide" : "Show"} dismissed ({dismissed.size})
+              </button>
+            )}
+          </div>
+
+          {findings.length === 0 ? (
+            <p className="mt-4 rounded-xl border border-dashed border-white/10 p-8 text-center text-sm text-slate-400">
+              No issues found in this pull request.
+            </p>
+          ) : (
+            <div className="mt-4 space-y-4">
+              {visibleFindings.map((f) => (
+                <FindingCard
+                  key={f.id}
+                  finding={f}
+                  dismissed={dismissed.has(f.id)}
+                  onToggleDismiss={() => toggleDismiss(f.id)}
+                  onView={
+                    files?.some((x) => x.filename === f.file) ? () => viewInDiff(f) : undefined
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
