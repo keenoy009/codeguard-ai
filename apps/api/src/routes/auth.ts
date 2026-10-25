@@ -1,11 +1,36 @@
-import { Router } from "express";
+import { Router, Response } from "express";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import axios from "axios";
 import { prisma } from "../prisma";
 import { requireAuth, AuthRequest } from "../middleware/requireAuth";
+import { getValidGithubToken, GithubAuthError } from "../githubToken";
 
 const router = Router();
+
+function frontendUrl(): string {
+  return process.env.FRONTEND_URL ?? "http://localhost:3000";
+}
+
+function buildAuthorizeUrl(userId: string | undefined): string {
+  const state = jwt.sign({ userId }, process.env.JWT_SECRET as string, {
+    expiresIn: "10m",
+  });
+
+  const params = new URLSearchParams({
+    client_id: process.env.GITHUB_CLIENT_ID as string,
+    redirect_uri:
+      process.env.GITHUB_CALLBACK_URL ?? "http://localhost:4000/auth/github/callback",
+    scope: "repo",
+    state,
+  });
+
+  return `https://github.com/login/oauth/authorize?${params.toString()}`;
+}
+
+function settingsRedirect(res: Response, result: string) {
+  res.redirect(`${frontendUrl()}/settings?github=${result}`);
+}
 
 router.post("/register", async (req, res) => {
   const { email, password } = req.body;
@@ -76,94 +101,123 @@ router.post("/login", async (req, res) => {
   });
 });
 
+// Used from curl: redirects straight to GitHub
 router.get("/github", requireAuth, (req: AuthRequest, res) => {
-  const state = jwt.sign(
-    { userId: req.userId },
-    process.env.JWT_SECRET as string,
-    { expiresIn: "10m" }
-  );
+  res.redirect(buildAuthorizeUrl(req.userId));
+});
 
-  const redirectUri = "http://localhost:4000/auth/github/callback";
-  const githubAuthUrl = `https://github.com/login/oauth/authorize?client_id=${process.env.GITHUB_CLIENT_ID}&redirect_uri=${redirectUri}&scope=repo&state=${state}`;
+// Used by the Settings page: returns the GitHub link so the page can open it
+router.get("/github/url", requireAuth, (req: AuthRequest, res) => {
+  res.json({ success: true, url: buildAuthorizeUrl(req.userId) });
+});
 
-  res.redirect(githubAuthUrl);
+router.get("/github/status", requireAuth, async (req: AuthRequest, res) => {
+  if (!req.userId) {
+    return res.status(401).json({
+      success: false,
+      error: { code: "UNAUTHORIZED", message: "Not logged in" },
+    });
+  }
+
+  try {
+    const user = await prisma.user.findUnique({ where: { id: req.userId } });
+
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: { code: "UNAUTHORIZED", message: "Not logged in" },
+      });
+    }
+
+    if (!user.githubId) {
+      return res.json({ success: true, connected: false, login: null, needsReconnect: false });
+    }
+
+    try {
+      const token = await getValidGithubToken(user);
+      const { data } = await axios.get("https://api.github.com/user", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return res.json({
+        success: true,
+        connected: true,
+        login: data.login as string,
+        needsReconnect: false,
+      });
+    } catch (err) {
+      const needsReconnect =
+        err instanceof GithubAuthError ||
+        (axios.isAxiosError(err) && err.response?.status === 401);
+      return res.json({ success: true, connected: true, login: null, needsReconnect });
+    }
+  } catch {
+    res.status(500).json({
+      success: false,
+      error: { code: "INTERNAL_ERROR", message: "Could not check the GitHub connection" },
+    });
+  }
 });
 
 router.get("/github/callback", async (req, res) => {
-  const code = req.query.code as string;
-  const state = req.query.state as string;
+  const code = req.query.code as string | undefined;
+  const state = req.query.state as string | undefined;
 
-  if (!code || !state) {
-    return res.status(400).json({
-      success: false,
-      error: { code: "MISSING_PARAMS", message: "Missing code or state from GitHub" },
-    });
-  }
+  if (!code || !state) return settingsRedirect(res, "error");
 
   let userId: string;
   try {
     const decoded = jwt.verify(state, process.env.JWT_SECRET as string) as { userId: string };
     userId = decoded.userId;
-  } catch (err) {
-    return res.status(401).json({
-      success: false,
-      error: { code: "INVALID_STATE", message: "State parameter is invalid or expired" },
-    });
+  } catch {
+    return settingsRedirect(res, "error");
   }
 
-  const tokenResponse = await axios.post(
-    "https://github.com/login/oauth/access_token",
-    {
-      client_id: process.env.GITHUB_CLIENT_ID,
-      client_secret: process.env.GITHUB_CLIENT_SECRET,
-      code,
-    },
-    { headers: { Accept: "application/json" } }
-  );
+  try {
+    const tokenResponse = await axios.post(
+      "https://github.com/login/oauth/access_token",
+      {
+        client_id: process.env.GITHUB_CLIENT_ID,
+        client_secret: process.env.GITHUB_CLIENT_SECRET,
+        code,
+      },
+      { headers: { Accept: "application/json" } }
+    );
 
-  const tokenData = tokenResponse.data;
+    const tokenData = tokenResponse.data;
 
-  if (!tokenData.access_token) {
-    return res.status(400).json({
-      success: false,
-      error: {
-        code: "GITHUB_TOKEN_EXCHANGE_FAILED",
-        message: tokenData.error_description ?? "GitHub did not return an access token",
+    if (!tokenData.access_token) return settingsRedirect(res, "error");
+
+    const githubAccessToken = tokenData.access_token as string;
+    const githubRefreshToken = (tokenData.refresh_token ?? null) as string | null;
+    const githubTokenExpiresAt = tokenData.expires_in
+      ? new Date(Date.now() + Number(tokenData.expires_in) * 1000)
+      : null;
+
+    const githubUserResponse = await axios.get("https://api.github.com/user", {
+      headers: { Authorization: `Bearer ${githubAccessToken}` },
+    });
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        githubId: String(githubUserResponse.data.id),
+        githubAccessToken,
+        githubRefreshToken,
+        githubTokenExpiresAt,
       },
     });
+
+    return settingsRedirect(res, "connected");
+  } catch (err) {
+    // Log only the error type: error objects can contain tokens in their headers
+    const errCode = (err as { code?: string }).code;
+    console.error(
+      "GitHub connect failed:",
+      errCode ?? (err instanceof Error ? err.name : "unknown")
+    );
+    // P2002 = that GitHub account is already linked to another CodeGuard user
+    return settingsRedirect(res, errCode === "P2002" ? "already_linked" : "error");
   }
-
-  const githubAccessToken = tokenData.access_token as string;
-  const githubRefreshToken = (tokenData.refresh_token ?? null) as string | null;
-  const githubTokenExpiresAt = tokenData.expires_in
-    ? new Date(Date.now() + Number(tokenData.expires_in) * 1000)
-    : null;
-
-  const githubUserResponse = await axios.get("https://api.github.com/user", {
-    headers: { Authorization: `Bearer ${githubAccessToken}` },
-  });
-
-  const githubUser = githubUserResponse.data;
-
-  const updatedUser = await prisma.user.update({
-    where: { id: userId },
-    data: {
-      githubId: String(githubUser.id),
-      githubAccessToken,
-      githubRefreshToken,
-      githubTokenExpiresAt,
-    },
-  });
-
-  res.json({
-    success: true,
-    message: "GitHub account connected successfully",
-    user: {
-      id: updatedUser.id,
-      email: updatedUser.email,
-      githubId: updatedUser.githubId,
-    },
-  });
 });
 
 export default router;

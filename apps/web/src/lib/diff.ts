@@ -48,3 +48,47 @@ export function parsePatch(patch: string): DiffRow[] {
 
   return rows;
 }
+
+export type SplitItem =
+  | { kind: "hunk"; text: string }
+  | { kind: "line"; left: DiffRow | null; right: DiffRow | null };
+
+// Lines up removed lines (left) with added lines (right) for split view.
+export function pairRows(rows: DiffRow[]): SplitItem[] {
+  const items: SplitItem[] = [];
+  let i = 0;
+
+  while (i < rows.length) {
+    const row = rows[i];
+
+    if (row.type === "hunk") {
+      items.push({ kind: "hunk", text: row.text });
+      i += 1;
+      continue;
+    }
+
+    if (row.type === "context") {
+      items.push({ kind: "line", left: row, right: row });
+      i += 1;
+      continue;
+    }
+
+    const removed: DiffRow[] = [];
+    const added: DiffRow[] = [];
+    while (i < rows.length && rows[i].type === "del") {
+      removed.push(rows[i]);
+      i += 1;
+    }
+    while (i < rows.length && rows[i].type === "add") {
+      added.push(rows[i]);
+      i += 1;
+    }
+
+    const count = Math.max(removed.length, added.length);
+    for (let k = 0; k < count; k += 1) {
+      items.push({ kind: "line", left: removed[k] ?? null, right: added[k] ?? null });
+    }
+  }
+
+  return items;
+}

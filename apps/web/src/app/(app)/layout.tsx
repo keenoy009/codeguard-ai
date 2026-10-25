@@ -6,9 +6,14 @@ import { usePathname, useRouter } from "next/navigation";
 import { apiFetch, clearToken, getToken } from "@/lib/api";
 
 const NAV = [
-  { label: "Dashboard", href: "/dashboard", soon: true },
-  { label: "Repositories", href: "/repositories", soon: true },
-  { label: "Reviews", href: "/reviews", soon: false },
+  { label: "Dashboard", href: "/dashboard" },
+  { label: "Repositories", href: "/repositories" },
+  { label: "Pull Requests", href: "/pulls" },
+  { label: "Reviews", href: "/reviews" },
+  { label: "Analytics", href: "/analytics" },
+  { label: "Security", href: "/security" },
+  { label: "Integrations", href: "/integrations" },
+  { label: "Settings", href: "/settings" },
 ];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -50,19 +55,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
         <nav className="flex-1 space-y-1 px-3">
           {NAV.map((item) => {
-            if (item.soon) {
-              return (
-                <div
-                  key={item.href}
-                  className="flex cursor-not-allowed items-center justify-between rounded-lg px-3 py-2 text-sm text-slate-600"
-                >
-                  {item.label}
-                  <span className="rounded bg-white/5 px-1.5 py-0.5 text-[10px] uppercase tracking-wide">
-                    Soon
-                  </span>
-                </div>
-              );
-            }
             const active = pathname.startsWith(item.href);
             return (
               <Link

@@ -93,9 +93,7 @@ export default function ReviewsPage() {
                   </div>
 
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-slate-100">
-                      {r.prTitle}
-                    </p>
+                    <p className="truncate text-sm font-medium text-slate-100">{r.prTitle}</p>
                     <p className="mt-0.5 truncate text-xs text-slate-500">
                       {r.repository} · #{r.prNumber} · {timeAgo(r.createdAt)}
                     </p>

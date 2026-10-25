@@ -7,7 +7,7 @@ import { apiFetch, ApiError } from "@/lib/api";
 import { Finding, FindingCategory, ReviewDetail, Severity } from "@/lib/types";
 import { PrFile } from "@/lib/diff";
 import { scoreTone, timeAgo } from "@/lib/format";
-import DiffViewer, { DiffFocus } from "@/components/DiffViewer";
+import DiffViewer, { type DiffFocus } from "@/components/DiffViewer";
 
 const SEVERITY_STYLE: Record<Severity, { badge: string; border: string; label: string }> = {
   critical: { badge: "bg-red-500/15 text-red-300", border: "border-l-red-500", label: "Critical" },
@@ -449,25 +449,62 @@ export default function ReviewPage() {
             </div>
           )}
 
-          <section id="diff-viewer" className="mt-4 scroll-mt-4">
-            <h2 className="mb-3 text-sm font-semibold text-slate-200">Code changes</h2>
-            {filesError && (
-              <p className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-200">
-                {filesError}
-              </p>
+         <section id="diff-viewer" className="mt-4 scroll-mt-4">
+  <h2 className="mb-3 text-sm font-semibold text-slate-200">
+    Code changes
+  </h2>
+
+  {filesError && (
+    <p className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-200">
+      {filesError}
+    </p>
+  )}
+
+  {!files && !filesError && (
+    <p className="text-sm text-slate-500">
+      Loading code changes...
+    </p>
+  )}
+
+  {files && files.length === 0 && (
+    <p className="rounded-xl border border-dashed border-white/10 p-6 text-center text-sm text-slate-500">
+      This pull request has no changed files.
+    </p>
+  )}
+
+  {files && files.length > 0 && (
+    <div className="space-y-6">
+      {files.map((file) => (
+        <div
+          key={file.filename}
+          className="overflow-hidden rounded-xl border border-white/10"
+        >
+          <div className="border-b border-white/10 bg-white/5 px-4 py-3">
+            <h3 className="text-sm font-medium text-slate-200">
+              {file.filename}
+            </h3>
+          </div>
+
+          <DiffViewer
+            file={file}
+            findings={findings.filter(
+              (finding) => finding.file === file.filename
             )}
-            {!files && !filesError && (
-              <p className="text-sm text-slate-500">Loading code changes...</p>
-            )}
-            {files && files.length === 0 && (
-              <p className="rounded-xl border border-dashed border-white/10 p-6 text-center text-sm text-slate-500">
-                This pull request has no changed files.
-              </p>
-            )}
-            {files && files.length > 0 && (
-              <DiffViewer files={files} findings={findings} focus={focus} />
-            )}
-          </section>
+            mode="split"
+            activeLine={null}
+            focusKey={0}
+            onSelectFinding={(id) => {
+              document.getElementById(`finding-${id}`)?.scrollIntoView({
+                behavior: "smooth",
+                block: "center",
+              });
+            }}
+          />
+        </div>
+      ))}
+    </div>
+  )}
+</section>
 
           <div className="mt-8 flex items-center justify-between">
             <h2 className="text-base font-semibold text-white">

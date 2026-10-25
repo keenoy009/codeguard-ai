@@ -50,3 +50,22 @@ export interface ReviewDetail {
   pullRequest: { number: number; title: string; author: string };
   findings: Finding[];
 }
+
+export interface PrReviewer {
+  login: string;
+  state: "APPROVED" | "CHANGES_REQUESTED" | "PENDING";
+}
+
+export interface PrDetails {
+  state: "open" | "closed" | "merged";
+  baseBranch: string;
+  headBranch: string;
+  commits: number;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  authorAvatar: string;
+  labels: { name: string; color: string }[];
+  milestone: { title: string; closed: number; total: number } | null;
+  reviewers: PrReviewer[];
+}

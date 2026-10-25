@@ -1,28 +1,16 @@
 import { Router } from "express";
-import crypto from "crypto";
 import { prisma } from "../prisma";
 import { addReviewJob } from "../queue";
+import { verifySignature } from "../lib/signature";
 
 const router = Router();
 
 const REVIEW_ACTIONS = ["opened", "synchronize", "reopened"];
 
-function verifySignature(payload: Buffer, signature: string | undefined): boolean {
-  if (!signature) return false;
-
-  const secret = process.env.GITHUB_WEBHOOK_SECRET as string;
-  const expected =
-    "sha256=" + crypto.createHmac("sha256", secret).update(payload).digest("hex");
-
-  if (signature.length !== expected.length) return false;
-
-  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
-}
-
 router.post("/github", async (req: any, res) => {
   const signature = req.headers["x-hub-signature-256"] as string | undefined;
 
-  if (!verifySignature(req.rawBody, signature)) {
+  if (!verifySignature(req.rawBody, signature, process.env.GITHUB_WEBHOOK_SECRET)) {
     console.log("Webhook rejected: invalid signature");
     return res.status(401).json({ error: "Invalid signature" });
   }
