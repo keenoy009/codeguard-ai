@@ -3,15 +3,17 @@
 import { FindingCategory, Severity } from "@/lib/types";
 import { useApi } from "@/lib/useApi";
 import { scoreTone } from "@/lib/format";
+import { CATEGORY_COLORS, CATEGORY_LABELS, SEVERITY_ORDER, SEVERITY_STYLE } from "@/lib/ui";
 import {
-  CATEGORY_COLORS,
-  CATEGORY_LABELS,
-  SEVERITY_ORDER,
-  SEVERITY_STYLE,
-  barTone,
-} from "@/lib/ui";
-import { BarRow, Card, EmptyBox, ErrorBox, Metric, PageHeader } from "@/components/ui";
-import { TrendChart, TrendPoint } from "@/components/charts";
+  BarRow,
+  Card,
+  EmptyBox,
+  ErrorBox,
+  PageHeader,
+  RankedRow,
+  StatCard,
+} from "@/components/ui";
+import { DonutChart, TrendChart, TrendPoint } from "@/components/charts";
 
 interface AnalyticsData {
   totals: { reviews: number; averageScore: number | null; issues: number; critical: number };
@@ -21,6 +23,13 @@ interface AnalyticsData {
   repositories: { repository: string; averageScore: number; reviews: number }[];
   topFiles: { file: string; count: number }[];
 }
+
+const SEVERITY_COLORS: Record<Severity, string> = {
+  critical: "#f87171",
+  warning: "#fbbf24",
+  suggestion: "#38bdf8",
+  optimization: "#34d399",
+};
 
 export default function AnalyticsPage() {
   const { data, error } = useApi<AnalyticsData>("/api/analytics");
@@ -45,54 +54,67 @@ export default function AnalyticsPage() {
   const categoryKeys = (Object.keys(CATEGORY_LABELS) as FindingCategory[]).filter(
     (c) => categories[c] > 0
   );
+  const perReview = totals.reviews > 0 ? (totals.issues / totals.reviews).toFixed(1) : null;
 
   return (
     <div className="mx-auto max-w-6xl">
       <PageHeader title="Analytics" subtitle="Trends across your last 500 completed reviews." />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Total reviews" value={String(totals.reviews)} tone="text-white" />
-        <Metric
+        <StatCard label="Total reviews" value={String(totals.reviews)} tone="text-white" icon="reviews" />
+        <StatCard
           label="Average score"
           value={totals.averageScore === null ? "-" : String(totals.averageScore)}
           tone={scoreTone(totals.averageScore)}
+          icon="score"
+          accent="emerald"
+          hint="Out of 100"
         />
-        <Metric label="Issues found" value={String(totals.issues)} tone="text-white" />
-        <Metric
+        <StatCard
+          label="Issues found"
+          value={String(totals.issues)}
+          tone="text-white"
+          icon="issues"
+          accent="amber"
+          hint={perReview ? `${perReview} per review` : undefined}
+        />
+        <StatCard
           label="Critical issues"
           value={String(totals.critical)}
           tone={totals.critical > 0 ? "text-red-400" : "text-emerald-400"}
+          icon="critical"
+          accent={totals.critical > 0 ? "red" : "emerald"}
+          hint={totals.critical > 0 ? "Needs attention" : "All clear"}
         />
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
-        <Card title="Review score trend">
+      <div className="mt-4 grid gap-4 xl:grid-cols-3">
+        <Card
+          title="Review score trend"
+          subtitle="Score of each completed review, oldest to newest"
+          className="xl:col-span-2"
+        >
           <TrendChart points={trend} />
         </Card>
 
-        <Card title="Issues by severity">
-          {totals.issues === 0 ? (
-            <p className="text-sm text-slate-500">No issues found yet.</p>
-          ) : (
-            <ul className="space-y-3">
-              {SEVERITY_ORDER.map((sev) => (
-                <BarRow
-                  key={sev}
-                  label={SEVERITY_STYLE[sev].label}
-                  right={`${severities[sev]} (${Math.round((severities[sev] / totals.issues) * 100)}%)`}
-                  percent={(severities[sev] / totals.issues) * 100}
-                  barClass={SEVERITY_STYLE[sev].dot}
-                />
-              ))}
-            </ul>
-          )}
+        <Card title="Issues by severity" subtitle="Share of all findings">
+          <DonutChart
+            centerLabel="Issues"
+            segments={SEVERITY_ORDER.map((sev) => ({
+              label: SEVERITY_STYLE[sev].label,
+              value: severities[sev],
+              color: SEVERITY_COLORS[sev],
+            }))}
+          />
         </Card>
+      </div>
 
-        <Card title="Issues by category">
+      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+        <Card title="Issues by category" subtitle="Where problems show up">
           {totals.issues === 0 ? (
             <p className="text-sm text-slate-500">No issues found yet.</p>
           ) : (
-            <ul className="space-y-3">
+            <ul className="space-y-4">
               {categoryKeys.map((cat) => (
                 <BarRow
                   key={cat}
@@ -105,35 +127,35 @@ export default function AnalyticsPage() {
             </ul>
           )}
         </Card>
-      </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Card title="Repository health">
-          <ul className="space-y-3">
-            {repositories.map((r) => (
-              <BarRow
+        <Card title="Repository health" subtitle="Average score per repository">
+          <ul className="divide-y divide-white/10">
+            {repositories.map((r, i) => (
+              <RankedRow
                 key={r.repository}
-                label={r.repository}
-                right={`${r.averageScore}% · ${r.reviews} review${r.reviews === 1 ? "" : "s"}`}
-                percent={r.averageScore}
-                barClass={barTone(r.averageScore)}
+                rank={i + 1}
+                title={r.repository}
+                subtitle={`${r.reviews} review${r.reviews === 1 ? "" : "s"}`}
+                right={`${r.averageScore}%`}
+                rightClass={scoreTone(r.averageScore)}
               />
             ))}
           </ul>
         </Card>
 
-        <Card title="Most flagged files">
+        <Card title="Most flagged files" subtitle="Files with the most findings">
           {topFiles.length === 0 ? (
             <p className="text-sm text-slate-500">No flagged files yet.</p>
           ) : (
-            <ul className="space-y-2">
-              {topFiles.map((f) => (
-                <li key={f.file} className="flex justify-between gap-3 text-sm">
-                  <span className="truncate font-mono text-xs text-slate-300">{f.file}</span>
-                  <span className="shrink-0 text-xs text-slate-500">
-                    {f.count} finding{f.count === 1 ? "" : "s"}
-                  </span>
-                </li>
+            <ul className="divide-y divide-white/10">
+              {topFiles.map((f, i) => (
+                <RankedRow
+                  key={f.file}
+                  rank={i + 1}
+                  title={f.file}
+                  mono
+                  right={`${f.count}`}
+                />
               ))}
             </ul>
           )}

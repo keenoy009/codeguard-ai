@@ -23,6 +23,12 @@ const COUNT_STYLE = {
 export default function ReviewsPage() {
   const [reviews, setReviews] = useState<ReviewListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get("q");
+    if (q) setQuery(q);
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -47,6 +53,19 @@ export default function ReviewsPage() {
     return () => clearInterval(id);
   }, [hasPending, load]);
 
+  const needle = query.trim().toLowerCase();
+  const shown =
+    reviews && needle
+      ? reviews.filter((r) =>
+          `${r.prTitle} ${r.repository} #${r.prNumber}`.toLowerCase().includes(needle)
+        )
+      : reviews;
+
+  function clearSearch() {
+    setQuery("");
+    window.history.replaceState(null, "", "/reviews");
+  }
+
   return (
     <div className="mx-auto max-w-5xl">
       <div className="mb-6">
@@ -55,6 +74,18 @@ export default function ReviewsPage() {
           Every AI review of your pull requests, newest first.
         </p>
       </div>
+
+      {needle && reviews && (
+        <div className="mb-4 flex items-center justify-between rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-4 py-2.5 text-sm text-indigo-200">
+          <span>
+            {shown?.length ?? 0} result{shown?.length === 1 ? "" : "s"} for &ldquo;{query.trim()}
+            &rdquo;
+          </span>
+          <button onClick={clearSearch} className="text-xs text-indigo-300 hover:text-white">
+            Clear
+          </button>
+        </div>
+      )}
 
       {error && (
         <p className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
@@ -73,9 +104,15 @@ export default function ReviewsPage() {
         </div>
       )}
 
-      {reviews && reviews.length > 0 && (
+      {reviews && reviews.length > 0 && shown && shown.length === 0 && (
+        <div className="rounded-xl border border-dashed border-white/10 p-10 text-center">
+          <p className="text-sm text-slate-300">No reviews match your search.</p>
+        </div>
+      )}
+
+      {shown && shown.length > 0 && (
         <ul className="space-y-3">
-          {reviews.map((r) => {
+          {shown.map((r) => {
             const total =
               r.counts.critical + r.counts.warning + r.counts.suggestion + r.counts.optimization;
 
