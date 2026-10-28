@@ -5,6 +5,7 @@ import repositoryRoutes from "./routes/repositories";
 import reviewRoutes from "./routes/reviews";
 import dashboardRoutes from "./routes/dashboard";
 import insightRoutes from "./routes/insights";
+import repoViewRoutes from "./routes/repoViews";
 import systemRoutes from "./routes/system";
 import webhookRoutes from "./routes/webhooks";
 
@@ -33,6 +34,7 @@ app.use("/api/system", systemRoutes);
 app.use("/api/webhooks", webhookRoutes);
 app.use("/api", accountRoutes);
 app.use("/api", insightRoutes);
+app.use("/api", repoViewRoutes);
 
 app.listen(PORT, () => {
   console.log(`API running on http://localhost:${PORT}`);

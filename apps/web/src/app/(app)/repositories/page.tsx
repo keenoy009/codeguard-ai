@@ -1,104 +1,192 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { apiFetch, ApiError } from "@/lib/api";
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import { RepoCard, useRepoCards } from "@/lib/useRepoCards";
+import { languageColor } from "@/lib/repos";
 import { scoreTone, timeAgo } from "@/lib/format";
 import { barTone } from "@/lib/ui";
-import { EmptyBox, ErrorBox, PageHeader } from "@/components/ui";
+import { EmptyBox, ErrorBox, PageHeader, StatCard } from "@/components/ui";
+import Sparkline from "@/components/Sparkline";
 
-interface RepoStats {
-  fullName: string;
-  name: string;
-  pullRequests: number;
-  reviews: number;
-  averageScore: number | null;
-  lastReviewAt: string | null;
-}
+type Filter = "all" | "reviewed" | "unreviewed";
+type Sort = "activity" | "name" | "health" | "issues";
 
-interface GithubRepo {
-  id: number;
-  name: string;
-  fullName: string;
-  language: string | null;
-  stars: number;
-}
+const FILTERS: { key: Filter; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "reviewed", label: "Reviewed" },
+  { key: "unreviewed", label: "Not reviewed" },
+];
 
-interface RepoCard {
-  fullName: string;
-  name: string;
-  language: string | null;
-  stars: number | null;
-  stats: RepoStats | null;
+function RepoCardView({ card }: { card: RepoCard }) {
+  const { stats, group } = card;
+  const hasReviews = (stats?.reviews ?? 0) > 0;
+  const hasData = (stats?.completed ?? 0) > 0;
+  const avg = stats?.averageScore ?? null;
+
+  const pill = stats?.pending
+    ? { text: "Reviewing", cls: "animate-pulse bg-indigo-500/20 text-indigo-200" }
+    : hasReviews
+      ? { text: "Reviewed", cls: "bg-emerald-500/15 text-emerald-300" }
+      : { text: "No reviews yet", cls: "bg-slate-500/15 text-slate-400" };
+
+  const figures = [
+    { label: "PRs", value: stats?.pullRequests ?? 0, tone: "text-slate-100" },
+    { label: "Reviews", value: stats?.reviews ?? 0, tone: "text-slate-100" },
+    {
+      label: "Critical",
+      value: stats?.critical ?? 0,
+      tone: (stats?.critical ?? 0) > 0 ? "text-red-400" : "text-slate-100",
+    },
+  ];
+
+  const buttonBase =
+    "rounded-xl px-3 py-2 text-center text-xs font-medium transition";
+
+  return (
+    <article className="flex h-full flex-col rounded-2xl border border-white/10 bg-gradient-to-b from-white/[0.06] to-white/[0.015] p-5 shadow-xl shadow-black/20 transition hover:border-indigo-400/40">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="truncate text-base font-semibold text-slate-100">{card.name}</h2>
+          <a
+            href={`https://github.com/${card.fullName}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-0.5 block truncate text-xs text-slate-500 transition hover:text-slate-300"
+          >
+            {card.fullName} &#8599;
+          </a>
+        </div>
+        <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium ${pill.cls}`}>
+          {pill.text}
+        </span>
+      </div>
+
+      <div className="mt-3 flex h-5 items-center gap-4 text-xs text-slate-400">
+        {card.language && (
+          <span className="flex items-center gap-1.5">
+            <span
+              className="h-2.5 w-2.5 rounded-full"
+              style={{ background: languageColor(card.language) }}
+            />
+            {card.language}
+          </span>
+        )}
+        {card.stars !== null && <span>&#9733; {card.stars}</span>}
+        {card.pushedAt && <span className="truncate">Updated {timeAgo(card.pushedAt)}</span>}
+      </div>
+
+      <div className="mt-4 rounded-xl border border-white/10 bg-black/20 p-4">
+        <div className="flex items-center gap-4">
+          <div className="w-20 shrink-0">
+            <p className="text-[11px] text-slate-500">Health</p>
+            <p className={`text-3xl font-semibold ${scoreTone(avg)}`}>{avg === null ? "-" : avg}</p>
+          </div>
+          <div className="min-w-0 flex-1">
+            <Sparkline scores={stats?.scores ?? []} />
+          </div>
+        </div>
+        <div className="mt-3 h-1.5 rounded-full bg-white/10">
+          {avg !== null && (
+            <div className={`h-1.5 rounded-full ${barTone(avg)}`} style={{ width: `${avg}%` }} />
+          )}
+        </div>
+      </div>
+
+      <dl className="mt-4 grid grid-cols-3 gap-2 text-center">
+        {figures.map((f) => (
+          <div key={f.label} className="rounded-xl bg-white/[0.03] py-2">
+            <dd className={`text-lg font-semibold ${f.tone}`}>{f.value}</dd>
+            <dt className="text-[11px] text-slate-500">{f.label}</dt>
+          </div>
+        ))}
+      </dl>
+
+      <p className="mt-3 h-4 truncate text-xs text-slate-500">
+        {stats?.lastReviewAt
+          ? `Last review ${timeAgo(stats.lastReviewAt)}`
+          : "Add the webhook to start reviewing"}
+      </p>
+
+      <div className="mt-auto grid grid-cols-2 gap-2 pt-4">
+        {hasReviews ? (
+          <Link
+            href={`/reviews?repo=${encodeURIComponent(card.fullName)}`}
+            className={`${buttonBase} border border-white/10 text-slate-200 hover:bg-white/5`}
+          >
+            Reviews
+          </Link>
+        ) : (
+          <Link
+            href="/settings"
+            className={`${buttonBase} border border-white/10 text-slate-400 hover:bg-white/5`}
+          >
+            Set up webhook
+          </Link>
+        )}
+        {group && hasData ? (
+          <Link
+            href={`/analytics/${group.id}`}
+            className={`${buttonBase} bg-gradient-to-r from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-900/40 hover:brightness-110`}
+          >
+            Analytics
+          </Link>
+        ) : (
+          <span className={`${buttonBase} cursor-not-allowed border border-white/5 text-slate-600`}>
+            Analytics
+          </span>
+        )}
+      </div>
+    </article>
+  );
 }
 
 export default function RepositoriesPage() {
-  const [stats, setStats] = useState<RepoStats[] | null>(null);
-  const [github, setGithub] = useState<GithubRepo[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [githubNote, setGithubNote] = useState<string | null>(null);
+  const { cards, error, githubNote } = useRepoCards();
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [sort, setSort] = useState<Sort>("activity");
 
-  useEffect(() => {
-    let cancelled = false;
+  const shown = useMemo(() => {
+    if (!cards) return [];
+    const needle = query.trim().toLowerCase();
 
-    apiFetch<{ repositories: RepoStats[] }>("/api/repos-overview")
-      .then((d) => {
-        if (!cancelled) setStats(d.repositories);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof ApiError ? err.message : "Could not load repositories");
-        }
-      });
+    let list = cards.filter(
+      (c) =>
+        !needle ||
+        c.fullName.toLowerCase().includes(needle) ||
+        (c.language ?? "").toLowerCase().includes(needle)
+    );
+    if (filter === "reviewed") list = list.filter((c) => (c.stats?.reviews ?? 0) > 0);
+    if (filter === "unreviewed") list = list.filter((c) => (c.stats?.reviews ?? 0) === 0);
 
-    apiFetch<{ repositories: GithubRepo[] }>("/api/repositories")
-      .then((d) => {
-        if (!cancelled) setGithub(d.repositories);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setGithub([]);
-        setGithubNote(
-          err instanceof ApiError && err.code === "GITHUB_RECONNECT_REQUIRED"
-            ? "Reconnect GitHub in Settings to also list your other repositories."
-            : "Could not load your GitHub repositories."
-        );
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    const sorted = [...list];
+    if (sort === "name") sorted.sort((a, b) => a.name.localeCompare(b.name));
+    // Lowest health first: the repositories that need attention
+    if (sort === "health") {
+      sorted.sort(
+        (a, b) =>
+          (a.stats?.averageScore ?? Number.POSITIVE_INFINITY) -
+          (b.stats?.averageScore ?? Number.POSITIVE_INFINITY)
+      );
+    }
+    if (sort === "issues") {
+      sorted.sort((a, b) => (b.stats?.critical ?? 0) - (a.stats?.critical ?? 0));
+    }
+    return sorted;
+  }, [cards, query, filter, sort]);
 
   if (error) return <ErrorBox message={error} />;
-  if (!stats || !github) return <p className="text-sm text-slate-500">Loading repositories...</p>;
+  if (!cards) return <p className="text-sm text-slate-500">Loading repositories...</p>;
 
-  const map = new Map<string, RepoCard>();
-  for (const g of github) {
-    map.set(g.fullName, {
-      fullName: g.fullName,
-      name: g.name,
-      language: g.language,
-      stars: g.stars,
-      stats: null,
-    });
-  }
-  for (const s of stats) {
-    const existing = map.get(s.fullName);
-    map.set(s.fullName, {
-      fullName: s.fullName,
-      name: s.name,
-      language: existing?.language ?? null,
-      stars: existing?.stars ?? null,
-      stats: s,
-    });
-  }
-
-  const cards = Array.from(map.values()).sort((a, b) => {
-    if (!!a.stats !== !!b.stats) return a.stats ? -1 : 1;
-    const at = a.stats?.lastReviewAt ? new Date(a.stats.lastReviewAt).getTime() : 0;
-    const bt = b.stats?.lastReviewAt ? new Date(b.stats.lastReviewAt).getTime() : 0;
-    return bt - at || a.name.localeCompare(b.name);
-  });
+  const reviewedCount = cards.filter((c) => (c.stats?.reviews ?? 0) > 0).length;
+  const scores = cards
+    .map((c) => c.stats?.averageScore)
+    .filter((s): s is number => s !== null && s !== undefined);
+  const avgHealth =
+    scores.length > 0 ? Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length) : null;
+  const totalReviews = cards.reduce((sum, c) => sum + (c.stats?.reviews ?? 0), 0);
+  const totalCritical = cards.reduce((sum, c) => sum + (c.stats?.critical ?? 0), 0);
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -107,81 +195,95 @@ export default function RepositoriesPage() {
         subtitle="Your repositories and how their pull requests are doing."
       />
 
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          label="Repositories"
+          value={String(cards.length)}
+          tone="text-white"
+          icon="repos"
+          hint={`${reviewedCount} with reviews`}
+        />
+        <StatCard
+          label="Total reviews"
+          value={String(totalReviews)}
+          tone="text-white"
+          icon="reviews"
+        />
+        <StatCard
+          label="Average health"
+          value={avgHealth === null ? "-" : String(avgHealth)}
+          tone={scoreTone(avgHealth)}
+          icon="score"
+          accent="emerald"
+          hint="Across reviewed repositories"
+        />
+        <StatCard
+          label="Critical issues"
+          value={String(totalCritical)}
+          tone={totalCritical > 0 ? "text-red-400" : "text-emerald-400"}
+          icon="critical"
+          accent={totalCritical > 0 ? "red" : "emerald"}
+          hint={totalCritical > 0 ? "Needs attention" : "All clear"}
+        />
+      </div>
+
       {githubNote && (
-        <p className="mb-4 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
+        <p className="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
           {githubNote}
         </p>
       )}
 
-      {cards.length === 0 ? (
-        <EmptyBox
-          title="No repositories yet."
-          hint="Connect GitHub in Settings, then add the webhook to a repository."
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search repositories..."
+          className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-indigo-400/60 focus:bg-white/10 sm:w-72"
         />
-      ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {cards.map((c) => (
-            <article
-              key={c.fullName}
-              className="rounded-xl border border-white/10 bg-white/[0.03] p-5"
+
+        <div className="flex rounded-xl bg-white/5 p-1">
+          {FILTERS.map((f) => (
+            <button
+              key={f.key}
+              onClick={() => setFilter(f.key)}
+              className={`rounded-lg px-3 py-1.5 text-xs transition ${
+                filter === f.key
+                  ? "bg-indigo-500 font-medium text-white"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
             >
-              <div className="flex items-start justify-between gap-3">
-                <h2 className="min-w-0 truncate text-sm font-semibold text-slate-100">{c.name}</h2>
-                <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
-                    c.stats
-                      ? "bg-emerald-500/15 text-emerald-300"
-                      : "bg-slate-500/15 text-slate-400"
-                  }`}
-                >
-                  {c.stats ? "Reviewed" : "No reviews yet"}
-                </span>
-              </div>
+              {f.label}
+            </button>
+          ))}
+        </div>
 
-              <p className="mt-1 truncate text-xs text-slate-500">{c.fullName}</p>
+        <select
+          value={sort}
+          onChange={(e) => setSort(e.target.value as Sort)}
+          className="rounded-xl border border-white/10 bg-[#0a0f1c] px-3 py-2.5 text-xs text-slate-300 outline-none focus:border-indigo-400/60 sm:ml-auto"
+        >
+          <option value="activity">Sort: Recent activity</option>
+          <option value="name">Sort: Name</option>
+          <option value="health">Sort: Lowest health first</option>
+          <option value="issues">Sort: Most critical issues</option>
+        </select>
+      </div>
 
-              <p className="mt-3 flex items-center gap-3 text-xs text-slate-400">
-                {c.language && (
-                  <span className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-indigo-400" />
-                    {c.language}
-                  </span>
-                )}
-                {c.stars !== null && <span>★ {c.stars}</span>}
-              </p>
-
-              {c.stats && (
-                <div className="mt-4 border-t border-white/10 pt-4">
-                  <div className="flex items-end justify-between">
-                    <div>
-                      <p className="text-[11px] text-slate-500">Health (avg. score)</p>
-                      <p className={`text-2xl font-semibold ${scoreTone(c.stats.averageScore)}`}>
-                        {c.stats.averageScore === null ? "-" : `${c.stats.averageScore}%`}
-                      </p>
-                    </div>
-                    <div className="text-right text-xs text-slate-400">
-                      <p>
-                        {c.stats.pullRequests} PR{c.stats.pullRequests === 1 ? "" : "s"} ·{" "}
-                        {c.stats.reviews} review{c.stats.reviews === 1 ? "" : "s"}
-                      </p>
-                      {c.stats.lastReviewAt && (
-                        <p className="mt-0.5 text-slate-500">
-                          Last review {timeAgo(c.stats.lastReviewAt)}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  {c.stats.averageScore !== null && (
-                    <div className="mt-3 h-1.5 rounded-full bg-white/10">
-                      <div
-                        className={`h-1.5 rounded-full ${barTone(c.stats.averageScore)}`}
-                        style={{ width: `${c.stats.averageScore}%` }}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-            </article>
+      {shown.length === 0 ? (
+        <div className="mt-6">
+          <EmptyBox
+            title="No repositories match."
+            hint={
+              cards.length === 0
+                ? "Connect GitHub in Settings, then add the webhook to a repository."
+                : "Try a different search or filter."
+            }
+          />
+        </div>
+      ) : (
+        <div className="mt-6 grid auto-rows-fr gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {shown.map((card) => (
+            <RepoCardView key={card.fullName} card={card} />
           ))}
         </div>
       )}
