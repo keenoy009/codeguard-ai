@@ -17,6 +17,7 @@ export async function addReviewJob(data: {
   repo: string;
   prNumber: number;
   ownerGithubId: string;
+  userId?: string;
 }) {
   return reviewQueue.add("review", data);
 }

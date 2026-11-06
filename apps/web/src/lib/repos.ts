@@ -23,6 +23,7 @@ export interface RepoGroup {
   fullName: string;
   owner: string;
   name: string;
+  webhookEnabled: boolean;
   pullRequests: GroupPull[];
 }
 

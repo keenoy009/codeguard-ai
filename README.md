@@ -28,11 +28,15 @@ flowchart LR
 ## Features
 
 - Email/password accounts (bcrypt, JWT) and GitHub OAuth linking
+- One-click "Enable reviews" per repository: CodeGuard creates, updates and removes the GitHub webhook for you
 - GitHub webhook receiver with signature verification (constant-time comparison over the raw body)
 - Background reviews: BullMQ + Redis, 3 attempts with exponential backoff, no retries for errors that retrying cannot fix
 - GitHub token auto-refresh (OAuth app tokens expire after 8 hours)
 - Structured AI output validated with zod; repository content is wrapped as untrusted data in the prompt
 - Review page: score ring, severity and category breakdown, split/unified diff viewer, AI comments panel with suggested fixes, file explorer, reviewers, labels, milestone
+- GitHub tokens encrypted at rest (AES-256-GCM); login/register rate limited; webhook deliveries deduplicated
+- Optional PR comment: one summary comment per pull request, updated on every push (Settings → GitHub)
+- Findings can be dismissed; the choice is saved on the server
 - Dashboard, analytics, security view, pull request list, repository list
 - Per-user data isolation: every query is scoped to the logged-in user, and other users' reviews return 404
 
@@ -71,22 +75,17 @@ OPENROUTER_API_KEY=
 OPENROUTER_MODEL=
 ```
 
-Optional: `FRONTEND_URL` and `GITHUB_CALLBACK_URL` (default to localhost). The web app uses `API_URL` (defaults to `http://localhost:4000`).
+Optional: `FRONTEND_URL` (also used for the link in PR comments) and `GITHUB_CALLBACK_URL` (default to localhost), `TOKEN_ENCRYPTION_KEY` (defaults to `JWT_SECRET`; changing it makes stored GitHub tokens unreadable, users then reconnect), `PUBLIC_API_URL` (public address of the API, used when creating webhooks), `TRUST_PROXY=1` behind a reverse proxy. `docker compose up -d` starts local Postgres and Redis. The web app uses `API_URL` (defaults to `http://localhost:4000`).
 
-Run each in its own terminal:
+Start redis (`docker compose up -d redis`, or the `docker run` above), then from the repo root:
 
 ```bash
-# API
-cd apps/api && npm run dev
-
-# Worker
-cd apps/api && npx tsx watch src/worker.ts
-
-# Web
-cd apps/web && npm run dev
+npm run dev
 ```
 
-Then register, open Settings, connect GitHub, and add a webhook (`/api/webhooks/github`, content type `application/json`, "Pull requests" events only) to a repository.
+That starts the API (with the review worker running inside it) and the web app in one terminal. To use two terminals instead, run `npm run dev:api` and `npm run dev:web`. To run the worker as a separate process, set `RUN_WORKER=false` for the API and run `npm run worker --workspace=api`.
+
+Then register, open Settings, connect GitHub, go to **Repositories** and press **Enable reviews** on a repository. CodeGuard creates the GitHub webhook itself (you need admin access to the repo); the webhook secret stays on the server. GitHub must be able to reach the API: in production set `PUBLIC_API_URL`; locally, just start `ngrok http 4000` and the API finds the tunnel address automatically.
 
 ## Tests
 
@@ -106,12 +105,12 @@ Covers webhook signature verification, AI response validation and the authentica
 ## Known limitations
 
 - The API and worker are not containerised yet, and there is no hosted deployment.
-- GitHub tokens and the login JWT are stored simply: the access token is plain text in the database, and the web app keeps the JWT in `localStorage`. Encrypting tokens and using an `httpOnly` cookie are planned.
-- Dismissing a finding is only remembered in the browser. "Apply fix" copies the change; CodeGuard never edits repositories.
+- The web app keeps the login JWT in `localStorage`; an `httpOnly` cookie is planned. Tokens saved before encryption was added stay plain text until GitHub is reconnected or the token refreshes.
+- The rate limiter is in memory (single instance). "Apply fix" copies the change; CodeGuard never edits repositories.
 - Free AI models are rate limited, and review quality depends on the model. The AI can miss real issues.
 - The OAuth scope is `repo`, which is broader than ideal.
 - Analytics are computed in application code over the latest 500 reviews; a larger deployment would aggregate in SQL.
 
 ## Roadmap
 
-Ask-CodeGuard assistant for a pull request, posting review comments back to GitHub, repository-aware context (RAG), Docker Compose, and a hosted deployment.
+Ask-CodeGuard assistant for a pull request, inline (per-line) GitHub review comments, repository-aware context (RAG), Docker Compose, and a hosted deployment.

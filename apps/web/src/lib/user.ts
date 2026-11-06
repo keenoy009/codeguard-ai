@@ -4,6 +4,7 @@ export interface Profile {
   name: string | null;
   createdAt: string;
   githubConnected: boolean;
+  commentOnPrs: boolean;
 }
 
 // Fired after the name is saved, so the sidebar can refresh

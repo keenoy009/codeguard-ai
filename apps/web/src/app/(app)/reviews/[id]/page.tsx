@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import { apiFetch, ApiError } from "@/lib/api";
 import { Finding, FindingCategory, ReviewDetail, Severity } from "@/lib/types";
 import { PrFile } from "@/lib/diff";
-import { scoreTone, timeAgo } from "@/lib/format";
+import { formatDuration, scoreTone, timeAgo } from "@/lib/format";
 import DiffViewer, { type DiffFocus } from "@/components/DiffViewer";
 
 const SEVERITY_STYLE: Record<Severity, { badge: string; border: string; label: string }> = {
@@ -102,32 +102,37 @@ function CategoryDonut({ findings }: { findings: Finding[] }) {
 
   return (
     <div className="flex items-center gap-4">
-      <svg viewBox="0 0 100 100" className="h-24 w-24 shrink-0 -rotate-90">
-        {segments.map((s) => {
-          const len = (s.count / total) * c;
-          return (
-            <circle
-              key={s.cat}
-              cx="50"
-              cy="50"
-              r={r}
-              fill="none"
-              stroke={CATEGORY_COLORS[s.cat]}
-              strokeWidth="14"
-              strokeDasharray={`${len} ${c - len}`}
-              strokeDashoffset={-(s.start / total) * c}
-            />
-          );
-        })}
-      </svg>
-      <ul className="min-w-0 space-y-1.5 text-xs">
+      <div className="relative h-24 w-24 shrink-0">
+        <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
+          <circle cx="50" cy="50" r={r} fill="none" stroke="currentColor" strokeWidth="12" className="text-white/5" />
+          {segments.map((s) => {
+            const len = (s.count / total) * c;
+            return (
+              <circle
+                key={s.cat}
+                cx="50"
+                cy="50"
+                r={r}
+                fill="none"
+                stroke={CATEGORY_COLORS[s.cat]}
+                strokeWidth="12"
+                strokeDasharray={`${len} ${c - len}`}
+                strokeDashoffset={-(s.start / total) * c}
+              />
+            );
+          })}
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className="text-xl font-semibold leading-none text-white">{total}</span>
+          <span className="mt-0.5 text-[10px] text-slate-500">findings</span>
+        </div>
+      </div>
+      <ul className="min-w-0 flex-1 space-y-2 text-xs">
         {counts.map(({ cat, count }) => (
-          <li key={cat} className="flex items-center gap-2 whitespace-nowrap">
+          <li key={cat} className="flex items-center gap-2">
             <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: CATEGORY_COLORS[cat] }} />
-            <span className="text-slate-300">{CATEGORY_LABELS[cat]}</span>
-            <span className="ml-auto pl-2 text-slate-500">
-              {Math.round((count / total) * 100)}%
-            </span>
+            <span className="min-w-0 truncate text-slate-300">{CATEGORY_LABELS[cat]}</span>
+            <span className="ml-auto shrink-0 text-slate-500">{count}</span>
           </li>
         ))}
       </ul>
@@ -248,6 +253,7 @@ export default function ReviewPage() {
     try {
       const data = await apiFetch<{ review: ReviewDetail }>(`/api/reviews/${id}`);
       setReview(data.review);
+      setDismissed(new Set(data.review.findings.filter((f) => f.dismissed).map((f) => f.id)));
       setError(null);
     } catch (err) {
       setError(
@@ -301,13 +307,36 @@ export default function ReviewPage() {
     };
   }, [reviewStatus, repoOwner, repoName, prNumber]);
 
+  const [retrying, setRetrying] = useState(false);
+
+  async function retry() {
+    setRetrying(true);
+    try {
+      await apiFetch(`/api/reviews/${id}/retry`, { method: "POST" });
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not retry the review");
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  // Saved on the server; the UI updates immediately and rolls back if saving fails
   function toggleDismiss(findingId: string) {
-    setDismissed((prev) => {
-      const next = new Set(prev);
-      if (next.has(findingId)) next.delete(findingId);
-      else next.add(findingId);
-      return next;
-    });
+    const nowDismissed = !dismissed.has(findingId);
+    const apply = (value: boolean) =>
+      setDismissed((prev) => {
+        const next = new Set(prev);
+        if (value) next.add(findingId);
+        else next.delete(findingId);
+        return next;
+      });
+
+    apply(nowDismissed);
+    apiFetch(`/api/reviews/${id}/findings/${findingId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ dismissed: nowDismissed }),
+    }).catch(() => apply(!nowDismissed));
   }
 
   function viewInDiff(f: Finding) {
@@ -370,7 +399,7 @@ export default function ReviewPage() {
           </h1>
           <p className="mt-1 text-sm text-slate-400">
             {pr.author} · {repository.fullName} · {timeAgo(review.createdAt)}
-            {reviewSeconds !== null && ` · reviewed in ${reviewSeconds}s`}
+            {reviewSeconds !== null && ` · reviewed in ${formatDuration(reviewSeconds)}`}
           </p>
         </div>
         <a
@@ -391,7 +420,14 @@ export default function ReviewPage() {
 
       {review.status === "failed" && (
         <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 p-5 text-sm text-red-300">
-          This review failed{review.errorMessage ? `: ${review.errorMessage}` : "."}
+          <p>This review failed{review.errorMessage ? `: ${review.errorMessage}` : "."}</p>
+          <button
+            onClick={retry}
+            disabled={retrying}
+            className="mt-3 rounded-lg bg-red-500/20 px-4 py-2 text-xs font-medium text-red-100 transition hover:bg-red-500/30 disabled:opacity-60"
+          >
+            {retrying ? "Retrying..." : "Retry review"}
+          </button>
         </div>
       )}
 

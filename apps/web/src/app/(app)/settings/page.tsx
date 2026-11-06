@@ -155,6 +155,8 @@ export default function SettingsPage() {
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
 
+  const [savingComment, setSavingComment] = useState(false);
+
   const [exporting, setExporting] = useState(false);
   const [dataNotice, setDataNotice] = useState<Notice>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -171,7 +173,13 @@ export default function SettingsPage() {
   }
 
   useEffect(() => {
-    const result = new URLSearchParams(window.location.search).get("github");
+    const query = new URLSearchParams(window.location.search);
+    const wantedTab = query.get("tab");
+    if (wantedTab && TABS.some((t) => t.key === wantedTab)) {
+      setTab(wantedTab as TabKey);
+      window.history.replaceState(null, "", "/settings");
+    }
+    const result = query.get("github");
     if (result && BANNERS[result]) {
       setBanner(BANNERS[result]);
       setTab("github");
@@ -189,6 +197,21 @@ export default function SettingsPage() {
 
     loadGithub();
   }, []);
+
+  async function toggleComment() {
+    if (!profile) return;
+    const next = !profile.commentOnPrs;
+    setSavingComment(true);
+    setGithubNotice(null);
+    try {
+      await apiFetch("/api/me", { method: "PATCH", body: JSON.stringify({ commentOnPrs: next }) });
+      setProfile({ ...profile, commentOnPrs: next });
+    } catch (err) {
+      setGithubNotice({ tone: "error", text: errorText(err, "Could not save this setting") });
+    } finally {
+      setSavingComment(false);
+    }
+  }
 
   async function saveName(e: FormEvent) {
     e.preventDefault();
@@ -584,18 +607,46 @@ export default function SettingsPage() {
               </Panel>
 
               <Panel
-                title="Webhook setup"
-                description="Add this to each repository you want reviewed: repository Settings, then Webhooks."
+                title="Comment on pull requests"
+                description="Post the review summary on the pull request itself, so your team sees it without opening CodeGuard."
               >
-                <div className="space-y-3">
-                  <CopyRow label="Payload URL path" value="/api/webhooks/github" />
-                  <CopyRow label="Content type" value="application/json" />
-                  <CopyRow label="Events" value="Pull requests" />
-                </div>
-                <p className="mt-4 text-xs leading-relaxed text-slate-500">
-                  Put your API&apos;s public address in front of the path. The secret is the webhook
-                  secret configured on the server, and it is never shown here. CodeGuard reviews a
-                  pull request when it is opened, reopened, or updated with new commits.
+                <label className="flex items-center justify-between gap-4">
+                  <span className="text-sm text-slate-300">
+                    Post (and update) one summary comment per pull request
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={profile?.commentOnPrs ?? false}
+                    disabled={!profile || savingComment}
+                    onChange={toggleComment}
+                    className="h-5 w-5 accent-indigo-500"
+                  />
+                </label>
+                <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                  Off by default. The comment is posted as your GitHub account and is edited on every
+                  new push instead of adding a new one.
+                </p>
+              </Panel>
+
+              <Panel
+                title="Turn on reviews"
+                description="No webhook setup needed: CodeGuard adds it to GitHub for you."
+              >
+                <p className="text-sm leading-relaxed text-slate-300">
+                  Open{" "}
+                  <a href="/repositories" className="text-indigo-300 underline underline-offset-2">
+                    Repositories
+                  </a>{" "}
+                  and press <span className="font-medium text-slate-100">Enable reviews</span> on a
+                  repository. After that, every pull request that is opened, reopened, or updated
+                  with new commits is reviewed automatically. You need admin access to the
+                  repository.
+                </p>
+                <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                  Prefer to do it by hand? Add a webhook at{" "}
+                  <span className="font-mono">/api/webhooks/github</span> on your API&apos;s public
+                  address, content type JSON, Pull requests events, with the server&apos;s webhook
+                  secret.
                 </p>
               </Panel>
             </>

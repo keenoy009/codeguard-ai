@@ -349,7 +349,7 @@ export default function ReviewsPage() {
           hint={
             filtering
               ? "Clear the search to see everything."
-              : "Connect GitHub in Settings, then add the webhook to a repository."
+              : "Connect GitHub in Settings, then turn on reviews for a repository on the Repositories page."
           }
         />
       ) : (

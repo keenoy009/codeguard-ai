@@ -38,6 +38,7 @@ model User {
   githubAccessToken    String?
   githubRefreshToken   String?
   githubTokenExpiresAt DateTime?
+  commentOnPrs         Boolean      @default(false)
   createdAt            DateTime     @default(now())
   repositories         Repository[]
 }
@@ -50,23 +51,26 @@ model Repository {
   owner        String
   name         String
   fullName     String
+  webhookId    String?
   createdAt    DateTime      @default(now())
   pullRequests PullRequest[]
 
   @@unique([userId, githubRepoId])
   @@index([userId])
+  @@index([githubRepoId])
 }
 
 model PullRequest {
-  id           String     @id @default(uuid())
-  repositoryId String
-  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
-  number       Int
-  title        String
-  author       String
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
-  reviews      Review[]
+  id              String     @id @default(uuid())
+  repositoryId    String
+  repository      Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  number          Int
+  title           String
+  author          String
+  githubCommentId String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  reviews         Review[]
 
   @@unique([repositoryId, number])
 }
@@ -89,6 +93,7 @@ model Review {
 
   @@index([pullRequestId])
   @@index([status])
+  @@index([createdAt])
 }
 
 model Finding {
@@ -103,6 +108,7 @@ model Finding {
   description    String
   recommendation String
   suggestedFix   String?
+  dismissed      Boolean         @default(false)
 
   @@index([reviewId])
 }

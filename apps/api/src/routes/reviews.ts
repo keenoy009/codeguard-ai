@@ -3,6 +3,7 @@ import axios from "axios";
 import { prisma } from "../prisma";
 import { requireAuth, AuthRequest } from "../middleware/requireAuth";
 import { getValidGithubToken, GithubAuthError } from "../githubToken";
+import { addReviewJob } from "../queue";
 
 const router = Router();
 
@@ -119,6 +120,105 @@ router.get("/:id", requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// Run a failed review again (for example after fixing the AI model or reconnecting GitHub)
+router.post("/:id/retry", requireAuth, async (req: AuthRequest, res) => {
+  if (!req.userId) return unauthorized(res);
+
+  try {
+    const review = await prisma.review.findFirst({
+      where: { id: req.params.id as string, pullRequest: { repository: { userId: req.userId } } },
+      include: { pullRequest: { include: { repository: true } } },
+    });
+
+    if (!review) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "REVIEW_NOT_FOUND", message: "Review could not be found" },
+      });
+    }
+    if (review.status !== "failed") {
+      return res.status(400).json({
+        success: false,
+        error: { code: "NOT_FAILED", message: "Only failed reviews can be retried" },
+      });
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: req.userId } });
+    const { repository } = review.pullRequest;
+
+    // Claim the review first: a double click must not queue it twice
+    const claimed = await prisma.review.updateMany({
+      where: { id: review.id, status: "failed" },
+      data: { status: "queued", errorMessage: null, completedAt: null, createdAt: new Date() },
+    });
+    if (claimed.count === 0) return res.json({ success: true });
+
+    try {
+      await addReviewJob({
+        reviewId: review.id,
+        owner: repository.owner,
+        repo: repository.name,
+        prNumber: review.pullRequest.number,
+        ownerGithubId: user?.githubId ?? "",
+        userId: req.userId,
+      });
+    } catch (queueErr) {
+      await prisma.review.update({
+        where: { id: review.id },
+        data: { status: "failed", errorMessage: "Could not queue review job" },
+      });
+      throw queueErr;
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Failed to retry review:", err);
+    res.status(500).json({
+      success: false,
+      error: { code: "INTERNAL_ERROR", message: "Could not retry the review" },
+    });
+  }
+});
+
+// Dismiss or restore a finding. Stored on the server so it survives reloads and devices.
+router.patch("/:id/findings/:findingId", requireAuth, async (req: AuthRequest, res) => {
+  if (!req.userId) return unauthorized(res);
+
+  const dismissed = req.body?.dismissed;
+  if (typeof dismissed !== "boolean") {
+    return res.status(400).json({
+      success: false,
+      error: { code: "INVALID_INPUT", message: "dismissed must be true or false" },
+    });
+  }
+
+  try {
+    // updateMany so the ownership filter and the write are one atomic query
+    const result = await prisma.finding.updateMany({
+      where: {
+        id: req.params.findingId as string,
+        reviewId: req.params.id as string,
+        review: { pullRequest: { repository: { userId: req.userId } } },
+      },
+      data: { dismissed },
+    });
+
+    if (result.count === 0) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "FINDING_NOT_FOUND", message: "Finding could not be found" },
+      });
+    }
+    res.json({ success: true, dismissed });
+  } catch (err) {
+    console.error("Failed to update finding:", err);
+    res.status(500).json({
+      success: false,
+      error: { code: "INTERNAL_ERROR", message: "Could not update the finding" },
+    });
+  }
+});
+
 // Extra PR details for the review page sidebar (branches, reviewers, labels...)
 router.get("/:id/pr", requireAuth, async (req: AuthRequest, res) => {
   if (!req.userId) return unauthorized(res);
@@ -145,12 +245,15 @@ router.get("/:id/pr", requireAuth, async (req: AuthRequest, res) => {
     // there are enough other reviews for the number to mean something.
     let betterThanPercent: number | null = null;
     if (review.score !== null) {
+      // Only the user's own reviews: counting everyone's would leak other users' data
+      const owned = { pullRequest: { repository: { userId: req.userId } } };
       const others = await prisma.review.count({
-        where: { status: "completed", score: { not: null }, id: { not: review.id } },
+        where: { ...owned, status: "completed", score: { not: null }, id: { not: review.id } },
       });
       if (others >= 5) {
         const lower = await prisma.review.count({
           where: {
+            ...owned,
             status: "completed",
             score: { lt: review.score },
             id: { not: review.id },

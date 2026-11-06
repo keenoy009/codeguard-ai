@@ -1,6 +1,11 @@
 {
   "name": "codeguard-ai",
   "private": true,
+  "scripts": {
+    "dev": "node scripts/dev.js",
+    "dev:api": "npm run dev --workspace=api",
+    "dev:web": "npm run dev --workspace=web"
+  },
   "workspaces": [
     "apps/*",
     "worker",

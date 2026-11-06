@@ -2,6 +2,7 @@ import { Router } from "express";
 import { prisma } from "../prisma";
 import { addReviewJob } from "../queue";
 import { verifySignature } from "../lib/signature";
+import { redisConnection } from "../redis";
 
 const router = Router();
 
@@ -26,11 +27,28 @@ router.post("/github", async (req: any, res) => {
     return res.status(400).json({ error: "Malformed payload" });
   }
 
+  // GitHub redelivers on timeouts and manual "Redeliver": handle each delivery once
+  const delivery = req.headers["x-github-delivery"] as string | undefined;
+  const dedupeKey = delivery ? `webhook:delivery:${delivery}` : null;
+  if (dedupeKey) {
+    try {
+      const first = await redisConnection.set(dedupeKey, "1", "EX", 86400, "NX");
+      if (first === null) return res.status(200).json({ received: true, queued: false, duplicate: true });
+    } catch {
+      // Redis hiccup: better to risk a duplicate review than to drop the event
+    }
+  }
+
   try {
     const ownerGithubId = String(repository.owner.id);
 
+    // Repos enabled from the dashboard belong to whoever enabled them (this also covers
+    // organisation repos); older hand-made webhooks fall back to the repository owner.
+    const enabledRepo = await prisma.repository.findFirst({
+      where: { githubRepoId: String(repository.id), webhookId: { not: null } },
+    });
     const user = await prisma.user.findUnique({
-      where: { githubId: ownerGithubId },
+      where: enabledRepo ? { id: enabledRepo.userId } : { githubId: ownerGithubId },
     });
 
     if (!user) {
@@ -81,6 +99,7 @@ router.post("/github", async (req: any, res) => {
         repo: repository.name,
         prNumber: number,
         ownerGithubId,
+        userId: user.id,
       });
     } catch (queueErr) {
       await prisma.review.update({
@@ -94,6 +113,7 @@ router.post("/github", async (req: any, res) => {
     return res.status(200).json({ received: true, queued: true });
   } catch (err) {
     console.error("Webhook handling failed:", err);
+    if (dedupeKey) await redisConnection.del(dedupeKey).catch(() => {});
     return res.status(500).json({ error: "Could not queue review" });
   }
 });

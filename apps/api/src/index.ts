@@ -1,4 +1,5 @@
-import express from "express";
+import express, { NextFunction, Request, Response } from "express";
+import { checkEnv } from "./config";
 import authRoutes from "./routes/auth";
 import accountRoutes from "./routes/account";
 import repositoryRoutes from "./routes/repositories";
@@ -9,7 +10,22 @@ import repoViewRoutes from "./routes/repoViews";
 import systemRoutes from "./routes/system";
 import webhookRoutes from "./routes/webhooks";
 
+checkEnv(["DATABASE_URL", "JWT_SECRET", "REDIS_URL"]);
+
 const app = express();
+app.disable("x-powered-by");
+// Behind a reverse proxy (Render, Fly, nginx) set TRUST_PROXY=1 so rate limits see the real client IP
+if (process.env.TRUST_PROXY) app.set("trust proxy", Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY);
+
+// The API only returns JSON, so a strict policy costs nothing
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+  if (req.secure) res.setHeader("Strict-Transport-Security", "max-age=15552000");
+  next();
+});
 const PORT = Number(process.env.PORT ?? 4000);
 
 app.use(
@@ -36,12 +52,35 @@ app.use("/api", accountRoutes);
 app.use("/api", insightRoutes);
 app.use("/api", repoViewRoutes);
 
+// Malformed JSON and other unexpected errors: JSON answer, no stack trace
+app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) return next(err);
+  if (err?.type === "entity.parse.failed") {
+    return res.status(400).json({
+      success: false,
+      error: { code: "INVALID_INPUT", message: "Request body is not valid JSON" },
+    });
+  }
+  if (err?.type === "entity.too.large") {
+    return res.status(413).json({
+      success: false,
+      error: { code: "PAYLOAD_TOO_LARGE", message: "Request body is too large" },
+    });
+  }
+  console.error("Unhandled error:", err);
+  res.status(500).json({
+    success: false,
+    error: { code: "INTERNAL_ERROR", message: "Something went wrong" },
+  });
+});
+
 app.listen(PORT, () => {
   console.log(`API running on http://localhost:${PORT}`);
 });
 
-// Free hosting has no separate worker service, so the API can run the worker too.
-// Locally you keep running the worker in its own terminal and leave this unset.
-if (process.env.RUN_WORKER === "true") {
+// The API runs the review worker in the same process by default, so one command starts
+// everything. For a separate worker process (larger deployments) set RUN_WORKER=false
+// on the API and run `npm run worker` yourself.
+if (process.env.RUN_WORKER !== "false") {
   import("./worker").catch((err) => console.error("Could not start the worker:", err));
 }

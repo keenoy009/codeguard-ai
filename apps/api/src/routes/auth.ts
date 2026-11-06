@@ -5,9 +5,14 @@ import axios from "axios";
 import { z } from "zod";
 import { prisma } from "../prisma";
 import { requireAuth, AuthRequest } from "../middleware/requireAuth";
+import { encryptSecret } from "../lib/crypto";
+import { rateLimit } from "../middleware/rateLimit";
 import { getValidGithubToken, GithubAuthError } from "../githubToken";
 
 const router = Router();
+
+// Slow down password guessing and mass sign-ups
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20 });
 
 const emailField = z
   .string()
@@ -68,7 +73,7 @@ function settingsRedirect(res: Response, result: string) {
   res.redirect(`${frontendUrl()}/settings?github=${result}`);
 }
 
-router.post("/register", async (req, res) => {
+router.post("/register", authLimiter, async (req, res) => {
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
     return invalid(res, parsed.error.issues[0]?.message ?? "Invalid input");
@@ -111,7 +116,7 @@ router.post("/register", async (req, res) => {
   }
 });
 
-router.post("/login", async (req, res) => {
+router.post("/login", authLimiter, async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     return invalid(res, parsed.error.issues[0]?.message ?? "Invalid input");
@@ -282,8 +287,8 @@ router.get("/github/callback", async (req, res) => {
       where: { id: userId },
       data: {
         githubId: String(githubUserResponse.data.id),
-        githubAccessToken,
-        githubRefreshToken,
+        githubAccessToken: encryptSecret(githubAccessToken),
+        githubRefreshToken: githubRefreshToken ? encryptSecret(githubRefreshToken) : null,
         githubTokenExpiresAt,
       },
     });

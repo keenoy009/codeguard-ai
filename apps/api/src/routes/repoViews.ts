@@ -70,6 +70,7 @@ router.get("/repo-groups", requireAuth, async (req: AuthRequest, res) => {
         fullName: repo.fullName,
         owner: repo.owner,
         name: repo.name,
+        webhookEnabled: repo.webhookId !== null,
         pullRequests: repo.pullRequests.map((pr) => ({
           id: pr.id,
           number: pr.number,

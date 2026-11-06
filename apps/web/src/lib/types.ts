@@ -30,6 +30,7 @@ export interface Finding {
   description: string;
   recommendation: string;
   suggestedFix: string | null;
+  dismissed: boolean;
 }
 
 export interface ReviewDetail {

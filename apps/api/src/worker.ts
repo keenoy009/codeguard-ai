@@ -2,14 +2,15 @@ import { Worker, UnrecoverableError } from "bullmq";
 import axios from "axios";
 import { redisConnection } from "./redis";
 import { prisma } from "./prisma";
-import { fetchPullRequest, fetchPullRequestFiles } from "./github";
+import { fetchPullRequest, fetchPullRequestFiles, upsertPullRequestComment } from "./github";
+import { formatReviewComment } from "./lib/comment";
 import { getValidGithubToken, GithubAuthError } from "./githubToken";
-import { reviewPullRequest } from "./ai";
+import { reviewPullRequest, AiConfigError } from "./ai";
 
 const worker = new Worker(
   "review-pr",
   async (job) => {
-    const { reviewId, owner, repo, prNumber, ownerGithubId } = job.data;
+    const { reviewId, owner, repo, prNumber, ownerGithubId, userId } = job.data;
 
     if (!reviewId) {
       throw new UnrecoverableError("Job has no reviewId (created by an older version)");
@@ -22,8 +23,9 @@ const worker = new Worker(
       data: { status: "processing", errorMessage: null },
     });
 
+    // Jobs queued before userId existed only carry the owner's GitHub id
     const user = await prisma.user.findUnique({
-      where: { githubId: ownerGithubId },
+      where: userId ? { id: userId } : { githubId: ownerGithubId },
     });
 
     if (!user) {
@@ -54,11 +56,13 @@ const worker = new Worker(
 
     console.log(`PR "${pr.title}" has ${files.length} changed file(s)`);
 
-    const review = await reviewPullRequest({
-      title: pr.title,
-      body: pr.body,
-      files,
-    });
+    let review;
+    try {
+      review = await reviewPullRequest({ title: pr.title, body: pr.body, files });
+    } catch (err) {
+      if (err instanceof AiConfigError) throw new UnrecoverableError(err.message);
+      throw err;
+    }
 
     await prisma.$transaction([
       prisma.review.update({
@@ -88,6 +92,33 @@ const worker = new Worker(
         })),
       }),
     ]);
+
+    // Optional: post the summary on the pull request. A failure here must not fail the review.
+    if (user.commentOnPrs) {
+      try {
+        const pullRequest = await prisma.pullRequest.findFirstOrThrow({
+          where: { reviews: { some: { id: reviewId } } },
+          select: { id: true, githubCommentId: true },
+        });
+        const base = process.env.FRONTEND_URL;
+        const commentId = await upsertPullRequestComment(
+          token,
+          owner,
+          repo,
+          prNumber,
+          formatReviewComment(review, base ? `${base}/reviews/${reviewId}` : null),
+          pullRequest.githubCommentId
+        );
+        if (commentId !== pullRequest.githubCommentId) {
+          await prisma.pullRequest.update({
+            where: { id: pullRequest.id },
+            data: { githubCommentId: commentId },
+          });
+        }
+      } catch (err) {
+        console.error("Could not post the PR comment:", axios.isAxiosError(err) ? err.response?.status : err);
+      }
+    }
 
     console.log(`Saved review: score ${review.score}/100, ${review.findings.length} finding(s)`);
     return { score: review.score, findings: review.findings.length };
@@ -119,3 +150,12 @@ worker.on("failed", async (job, err) => {
 });
 
 console.log("Worker started, waiting for jobs...");
+
+// Let running jobs finish before the process exits (deploys, Ctrl+C)
+async function shutdown() {
+  console.log("Worker shutting down...");
+  await worker.close();
+  process.exit(0);
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

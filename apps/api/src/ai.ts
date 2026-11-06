@@ -29,6 +29,12 @@ export const reviewSchema = z.object({
 
 export type Review = z.infer<typeof reviewSchema>;
 
+// Untrusted text must not be able to close our <pull_request>/<file> wrappers early.
+// A zero-width space after "<" breaks the tag without changing how the code reads.
+export function neutralize(text: string): string {
+  return text.replace(/<(\/?)(pull_request|file|title|description)/gi, "<​$1$2");
+}
+
 type PrInput = {
   title: string;
   body: string;
@@ -66,7 +72,7 @@ Respond with ONLY a JSON object, no other text, in exactly this shape:
 }
 Only report real issues you can point to in the diff. If the changes look fine, return an empty findings array and a high score.`;
 
-function buildUserMessage(pr: PrInput): string {
+export function buildUserMessage(pr: PrInput): string {
   let total = 0;
   const parts: string[] = [];
 
@@ -75,12 +81,13 @@ function buildUserMessage(pr: PrInput): string {
     const patch = file.patch.slice(0, MAX_PATCH_CHARS);
     if (total + patch.length > MAX_TOTAL_CHARS) break;
     total += patch.length;
-    parts.push(`<file name="${file.filename}">\n${patch}\n</file>`);
+    const name = neutralize(file.filename).replace(/"/g, "&quot;");
+    parts.push(`<file name="${name}">\n${neutralize(patch)}\n</file>`);
   }
 
   return `<pull_request>
-<title>${pr.title}</title>
-<description>${pr.body.slice(0, 2000)}</description>
+<title>${neutralize(pr.title)}</title>
+<description>${neutralize(pr.body.slice(0, 2000))}</description>
 ${parts.join("\n")}
 </pull_request>`;
 }
@@ -94,22 +101,48 @@ function extractJson(text: string): unknown {
   return JSON.parse(text.slice(start, end + 1));
 }
 
+// Problems retrying cannot fix (wrong key, retired model): the worker fails the review at once
+export class AiConfigError extends Error {}
+
+function explainAiError(err: unknown): Error {
+  if (!axios.isAxiosError(err) || !err.response) return err as Error;
+  const status = err.response.status;
+  const detail = String(err.response.data?.error?.message ?? "").slice(0, 200);
+  if (status === 401 || status === 403) {
+    return new AiConfigError("The AI provider rejected OPENROUTER_API_KEY. Check the key.");
+  }
+  if (status === 404) {
+    return new AiConfigError(
+      `The AI model "${process.env.OPENROUTER_MODEL}" was not found. Set OPENROUTER_MODEL to a model that still exists on OpenRouter.`
+    );
+  }
+  if (status === 402) {
+    return new AiConfigError("The AI provider says the account is out of credits.");
+  }
+  return new Error(`AI provider error ${status}${detail ? `: ${detail}` : ""}`);
+}
+
 export async function reviewPullRequest(pr: PrInput): Promise<Review> {
-  const { data } = await axios.post(
-    "https://openrouter.ai/api/v1/chat/completions",
-    {
-      model: process.env.OPENROUTER_MODEL,
-      temperature: 0.2,
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: buildUserMessage(pr) },
-      ],
-    },
-    {
-      headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
-      timeout: 120000,
-    }
-  );
+  let data;
+  try {
+    ({ data } = await axios.post(
+      "https://openrouter.ai/api/v1/chat/completions",
+      {
+        model: process.env.OPENROUTER_MODEL,
+        temperature: 0.2,
+        messages: [
+          { role: "system", content: SYSTEM_PROMPT },
+          { role: "user", content: buildUserMessage(pr) },
+        ],
+      },
+      {
+        headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
+        timeout: 120000,
+      }
+    ));
+  } catch (err) {
+    throw explainAiError(err);
+  }
 
   const reply = data?.choices?.[0]?.message?.content;
   if (!reply) throw new Error("AI returned an empty reply");

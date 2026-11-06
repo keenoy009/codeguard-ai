@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { apiFetch, ApiError } from "@/lib/api";
 import Link from "next/link";
 import { RepoCard, useRepoCards } from "@/lib/useRepoCards";
 import { languageColor } from "@/lib/repos";
@@ -18,8 +19,27 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: "unreviewed", label: "Not reviewed" },
 ];
 
-function RepoCardView({ card }: { card: RepoCard }) {
+function RepoCardView({ card, onChanged }: { card: RepoCard; onChanged: () => Promise<void> }) {
   const { stats, group } = card;
+  const enabled = group?.webhookEnabled ?? false;
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  // CodeGuard creates or removes the GitHub webhook itself
+  async function setReviews(on: boolean) {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await apiFetch(`/api/repositories/${card.owner}/${card.name}/webhook`, {
+        method: on ? "POST" : "DELETE",
+      });
+      await onChanged();
+    } catch (err) {
+      setProblem(err instanceof ApiError ? err.message : "Something went wrong");
+    } finally {
+      setBusy(false);
+    }
+  }
   const hasReviews = (stats?.reviews ?? 0) > 0;
   const hasData = (stats?.completed ?? 0) > 0;
   const avg = stats?.averageScore ?? null;
@@ -28,7 +48,9 @@ function RepoCardView({ card }: { card: RepoCard }) {
     ? { text: "Reviewing", cls: "animate-pulse bg-indigo-500/20 text-indigo-200" }
     : hasReviews
       ? { text: "Reviewed", cls: "bg-emerald-500/15 text-emerald-300" }
-      : { text: "No reviews yet", cls: "bg-slate-500/15 text-slate-400" };
+      : enabled
+        ? { text: "Reviews on", cls: "bg-indigo-500/15 text-indigo-200" }
+        : { text: "Reviews off", cls: "bg-slate-500/15 text-slate-400" };
 
   const figures = [
     { label: "PRs", value: stats?.pullRequests ?? 0, tone: "text-slate-100" },
@@ -105,8 +127,12 @@ function RepoCardView({ card }: { card: RepoCard }) {
       <p className="mt-3 h-4 truncate text-xs text-slate-500">
         {stats?.lastReviewAt
           ? `Last review ${timeAgo(stats.lastReviewAt)}`
-          : "Add the webhook to start reviewing"}
+          : enabled
+            ? "Open or update a pull request to get a review"
+            : "Turn on reviews to start"}
       </p>
+
+      {problem && <p className="mt-2 text-xs text-red-300">{problem}</p>}
 
       <div className="mt-auto grid grid-cols-2 gap-2 pt-4">
         {hasReviews ? (
@@ -116,13 +142,18 @@ function RepoCardView({ card }: { card: RepoCard }) {
           >
             Reviews
           </Link>
+        ) : enabled ? (
+          <span className={`${buttonBase} cursor-not-allowed border border-white/5 text-slate-600`}>
+            Reviews
+          </span>
         ) : (
-          <Link
-            href="/settings"
-            className={`${buttonBase} border border-white/10 text-slate-400 hover:bg-white/5`}
+          <button
+            onClick={() => setReviews(true)}
+            disabled={busy}
+            className={`${buttonBase} bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-lg shadow-emerald-900/40 hover:brightness-110 disabled:opacity-60`}
           >
-            Set up webhook
-          </Link>
+            {busy ? "Enabling..." : "Enable reviews"}
+          </button>
         )}
         {group && hasData ? (
           <Link
@@ -137,12 +168,22 @@ function RepoCardView({ card }: { card: RepoCard }) {
           </span>
         )}
       </div>
+
+      {enabled && (
+        <button
+          onClick={() => setReviews(false)}
+          disabled={busy}
+          className="mt-2 text-center text-[11px] text-slate-500 transition hover:text-slate-300 disabled:opacity-60"
+        >
+          {busy ? "Working..." : "Turn off reviews"}
+        </button>
+      )}
     </article>
   );
 }
 
 export default function RepositoriesPage() {
-  const { cards, error, githubNote } = useRepoCards();
+  const { cards, error, githubNote, reload } = useRepoCards();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("activity");
@@ -275,7 +316,7 @@ export default function RepositoriesPage() {
             title="No repositories match."
             hint={
               cards.length === 0
-                ? "Connect GitHub in Settings, then add the webhook to a repository."
+                ? "Connect GitHub in Settings, then turn on reviews for a repository."
                 : "Try a different search or filter."
             }
           />
@@ -283,7 +324,7 @@ export default function RepositoriesPage() {
       ) : (
         <div className="mt-6 grid auto-rows-fr gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {shown.map((card) => (
-            <RepoCardView key={card.fullName} card={card} />
+            <RepoCardView key={card.fullName} card={card} onChanged={reload} />
           ))}
         </div>
       )}

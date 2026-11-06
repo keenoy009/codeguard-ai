@@ -6,9 +6,12 @@ import { requireAuth, AuthRequest } from "../middleware/requireAuth";
 
 const router = Router();
 
-const nameSchema = z.object({
-  name: z.string().trim().min(1, "Please enter your name").max(80, "Name is too long"),
-});
+const profileSchema = z
+  .object({
+    name: z.string().trim().min(1, "Please enter your name").max(80, "Name is too long").optional(),
+    commentOnPrs: z.boolean().optional(),
+  })
+  .refine((v) => v.name !== undefined || v.commentOnPrs !== undefined, "Nothing to update");
 
 const passwordSchema = z.object({
   currentPassword: z.string().min(1, "Enter your current password").max(72, "Password is too long"),
@@ -58,7 +61,7 @@ router.get("/me", requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, name: true, createdAt: true, githubId: true },
+      select: { id: true, email: true, name: true, createdAt: true, githubId: true, commentOnPrs: true },
     });
 
     if (!user) {
@@ -75,6 +78,7 @@ router.get("/me", requireAuth, async (req: AuthRequest, res) => {
       name: user.name,
       createdAt: user.createdAt,
       githubConnected: user.githubId !== null,
+      commentOnPrs: user.commentOnPrs,
     });
   } catch (err) {
     serverError(res, "load your profile", err);
@@ -85,16 +89,16 @@ router.patch("/me", requireAuth, async (req: AuthRequest, res) => {
   const userId = userIdOrFail(req, res);
   if (!userId) return;
 
-  const parsed = nameSchema.safeParse(req.body);
+  const parsed = profileSchema.safeParse(req.body);
   if (!parsed.success) return invalid(res, parsed.error.issues[0]?.message ?? "Invalid input");
 
   try {
     const user = await prisma.user.update({
       where: { id: userId },
-      data: { name: parsed.data.name },
-      select: { name: true },
+      data: parsed.data,
+      select: { name: true, commentOnPrs: true },
     });
-    res.json({ success: true, name: user.name });
+    res.json({ success: true, name: user.name, commentOnPrs: user.commentOnPrs });
   } catch (err) {
     serverError(res, "update your profile", err);
   }

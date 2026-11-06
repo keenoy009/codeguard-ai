@@ -2,6 +2,7 @@ import "dotenv/config";
 import axios from "axios";
 import { User } from "@prisma/client";
 import { prisma } from "./prisma";
+import { decryptSecret, encryptSecret } from "./lib/crypto";
 
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
@@ -18,7 +19,7 @@ export async function getValidGithubToken(user: User): Promise<string> {
     throw new GithubAuthError("GitHub account is not connected");
   }
 
-  if (isFresh(user)) return user.githubAccessToken;
+  if (isFresh(user)) return decryptSecret(user.githubAccessToken);
 
   if (!user.githubRefreshToken) {
     throw new GithubAuthError("GitHub token expired, please reconnect GitHub");
@@ -30,7 +31,7 @@ export async function getValidGithubToken(user: User): Promise<string> {
       client_id: process.env.GITHUB_CLIENT_ID,
       client_secret: process.env.GITHUB_CLIENT_SECRET,
       grant_type: "refresh_token",
-      refresh_token: user.githubRefreshToken,
+      refresh_token: decryptSecret(user.githubRefreshToken),
     },
     { headers: { Accept: "application/json" } }
   );
@@ -39,7 +40,7 @@ export async function getValidGithubToken(user: User): Promise<string> {
     // Another job may have just refreshed it (refresh tokens work only once)
     const latest = await prisma.user.findUnique({ where: { id: user.id } });
     if (latest && isFresh(latest) && latest.githubAccessToken) {
-      return latest.githubAccessToken;
+      return decryptSecret(latest.githubAccessToken);
     }
     throw new GithubAuthError("Could not refresh GitHub token, please reconnect GitHub");
   }
@@ -47,8 +48,8 @@ export async function getValidGithubToken(user: User): Promise<string> {
   await prisma.user.update({
     where: { id: user.id },
     data: {
-      githubAccessToken: data.access_token,
-      githubRefreshToken: data.refresh_token ?? null,
+      githubAccessToken: encryptSecret(data.access_token),
+      githubRefreshToken: data.refresh_token ? encryptSecret(data.refresh_token) : null,
       githubTokenExpiresAt: data.expires_in
         ? new Date(Date.now() + Number(data.expires_in) * 1000)
         : null,
