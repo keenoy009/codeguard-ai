@@ -11,6 +11,8 @@ Every pull request gets a score, categorised findings and suggested fixes, shown
 ![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs)
 ![Node.js](https://img.shields.io/badge/Node.js-22-339933?logo=nodedotjs&logoColor=white)
 
+**[Live demo → codeguard-mdv5.onrender.com](https://codeguard-mdv5.onrender.com)**
+
 [Features](#features) · [How it works](#how-it-works) · [Run locally](#run-it-locally) · [Deploy](#deploy) · [Design decisions](#design-decisions)
 
 </div>

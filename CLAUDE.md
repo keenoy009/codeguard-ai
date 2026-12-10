@@ -6,7 +6,8 @@ AI code review for GitHub pull requests. A GitHub webhook triggers a background 
 
 - The full pipeline works locally and was verified live: GitHub webhook → queue → worker → AI → dashboard (Rank_Pilot PR #2 scored 25/100 with 10 findings). Dev accounts live in the local Postgres; `test@example.com` is the account with GitHub linked and the repos (Webora, Rank_Pilot, codeguard-ai). Never record credentials in this file.
 - **Production-readiness work is done and tested** (API 72 vitest tests, web build, Docker images). Deploy target chosen: **Render** via `render.yaml` (free plan to start) using the all-in-one root `Dockerfile`.
-- Repo polish added 2026-12-11: MIT `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, issue/PR templates, Dependabot, CI Docker job, rewritten README with Deploy-to-Render button. The GitHub repo was **private** at that time (a public repo is needed for the Deploy button and for visitors to see the README).
+- **Deployed 2026-12-11 on Render (free plan):** https://codeguard-mdv5.onrender.com (service `srv-dcdh5l142hec73c4p4p0`, Blueprint `codeguard-ai`, auto-deploys from `main`). Production GitHub OAuth App "CodeGuard AI" (callback `/backend/auth/github/callback`). Repo made public the same day.
+- Repo polish added 2026-12-11: MIT `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, issue/PR templates, Dependabot, CI Docker job, rewritten README with Deploy-to-Render button. Dependabot is limited to grouped minor/patch updates (major bumps like Prisma 7 break CI).
 - Not run end to end: the full `docker-compose.prod.yml` stack (needs a real domain for Caddy/HTTPS), real Resend email delivery, multiple real users.
 
 ## Layout
