@@ -54,7 +54,7 @@ router.get("/analytics", requireAuth, async (req: AuthRequest, res) => {
         pullRequest: {
           select: { number: true, repository: { select: { fullName: true } } },
         },
-        findings: { select: { severity: true, category: true, file: true } },
+        findings: { where: { dismissed: false }, select: { severity: true, category: true, file: true } },
       },
     });
 
@@ -113,6 +113,7 @@ router.get("/security", requireAuth, async (req: AuthRequest, res) => {
       prisma.finding.findMany({
         where: {
           category: "security",
+          dismissed: false,
           review: { pullRequest: { repository: { userId } } },
         },
         orderBy: [{ severity: "asc" }, { review: { createdAt: "desc" } }],
@@ -191,7 +192,7 @@ router.get("/pulls", requireAuth, async (req: AuthRequest, res) => {
         reviews: {
           orderBy: { createdAt: "desc" },
           take: 1,
-          include: { findings: { select: { severity: true } } },
+          include: { findings: { where: { dismissed: false }, select: { severity: true } } },
         },
       },
     });

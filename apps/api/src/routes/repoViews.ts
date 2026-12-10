@@ -56,7 +56,7 @@ router.get("/repo-groups", requireAuth, async (req: AuthRequest, res) => {
             reviews: {
               orderBy: { createdAt: "desc" },
               take: 20,
-              include: { findings: { select: { severity: true } } },
+              include: { findings: { where: { dismissed: false }, select: { severity: true } } },
             },
           },
         },
@@ -137,7 +137,7 @@ router.get("/repo-analytics/:id", requireAuth, async (req: AuthRequest, res) => 
         maintainabilityScore: true,
         createdAt: true,
         pullRequest: { select: { number: true, title: true } },
-        findings: { select: { severity: true, category: true, file: true } },
+        findings: { where: { dismissed: false }, select: { severity: true, category: true, file: true } },
       },
     });
 

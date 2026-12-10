@@ -7,7 +7,8 @@ import { dailyLimit, reviewsInLast24h, limitMessage, LIMIT_MESSAGE_PREFIX } from
 
 const router = Router();
 
-const REVIEW_ACTIONS = ["opened", "synchronize", "reopened"];
+// "ready_for_review": a draft became a real pull request, review it now
+const REVIEW_ACTIONS = ["opened", "synchronize", "reopened", "ready_for_review"];
 
 // Saves the repository and pull request for one user and queues a review. Returns false when
 // the user is over their daily limit (a visible "failed" review explains why).
@@ -102,6 +103,11 @@ router.post("/github", async (req: any, res) => {
 
   if (!repository || !pull_request) {
     return res.status(400).json({ error: "Malformed payload" });
+  }
+
+  // Drafts are work in progress: wait until the author marks them ready (saves AI budget)
+  if (pull_request.draft === true) {
+    return res.status(200).json({ received: true, queued: false, reason: "draft" });
   }
 
   // GitHub redelivers on timeouts and manual "Redeliver": handle each delivery once

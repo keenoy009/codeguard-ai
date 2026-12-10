@@ -28,7 +28,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res) => {
           pullRequest: {
             select: { number: true, repository: { select: { fullName: true } } },
           },
-          findings: { select: { severity: true, category: true } },
+          findings: { where: { dismissed: false }, select: { severity: true, category: true } },
         },
       }),
       prisma.review.findMany({
@@ -37,7 +37,7 @@ router.get("/", requireAuth, async (req: AuthRequest, res) => {
         take: 5,
         include: {
           pullRequest: { include: { repository: true } },
-          findings: { select: { severity: true } },
+          findings: { where: { dismissed: false }, select: { severity: true } },
         },
       }),
     ]);

@@ -2,6 +2,7 @@ import { Router, Response } from "express";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import axios from "axios";
+import crypto from "crypto";
 import { z } from "zod";
 import { prisma } from "../prisma";
 import { requireAuth, AuthRequest } from "../middleware/requireAuth";
@@ -11,6 +12,7 @@ import { sendEmail } from "../lib/email";
 import { newResetToken, hashToken } from "../lib/passwordReset";
 import { getValidGithubToken, GithubAuthError } from "../githubToken";
 import { frontendUrl, githubCallbackUrl } from "../lib/urls";
+import { isSyncing, syncInBackground } from "../lib/repoSync";
 
 const router = Router();
 
@@ -54,23 +56,50 @@ function unauthorized(res: Response) {
   });
 }
 
-function buildAuthorizeUrl(userId: string | undefined): string {
-  const state = jwt.sign({ userId }, process.env.JWT_SECRET as string, {
-    expiresIn: "10m",
-  });
+// `repo` lets CodeGuard read pull requests and add webhooks; `user:email` gives the verified
+// email needed to create an account with "Continue with GitHub".
+const GITHUB_SCOPE = "repo user:email";
+const NONCE_COOKIE = "cg_oauth_nonce";
 
+type OAuthState = { mode: "connect"; userId: string } | { mode: "login"; nonce: string };
+
+function buildAuthorizeUrl(state: OAuthState): string {
+  const signed = jwt.sign(state, process.env.JWT_SECRET as string, { expiresIn: "10m" });
   const params = new URLSearchParams({
     client_id: process.env.GITHUB_CLIENT_ID as string,
     redirect_uri: githubCallbackUrl(),
-    scope: "repo",
-    state,
+    scope: GITHUB_SCOPE,
+    state: signed,
   });
-
   return `https://github.com/login/oauth/authorize?${params.toString()}`;
 }
 
 function settingsRedirect(res: Response, result: string) {
   res.redirect(`${frontendUrl()}/settings?github=${result}`);
+}
+
+function loginRedirect(res: Response, error: string) {
+  res.redirect(`${frontendUrl()}/login?error=${error}`);
+}
+
+// Sessions last a week; the web app logs out on the first 401 after that
+export function signSession(user: { id: string; email: string }): string {
+  return jwt.sign({ userId: user.id, email: user.email }, process.env.JWT_SECRET as string, {
+    expiresIn: "7d",
+  });
+}
+
+function readCookie(header: string | undefined, name: string): string | null {
+  for (const part of (header ?? "").split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === name) return decodeURIComponent(v.join("="));
+  }
+  return null;
+}
+
+function nonceCookie(value: string, maxAgeSeconds: number): string {
+  const secure = frontendUrl().startsWith("https://") ? "; Secure" : "";
+  return `${NONCE_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`;
 }
 
 router.post("/register", authLimiter, async (req, res) => {
@@ -141,11 +170,7 @@ router.post("/login", authLimiter, async (req, res) => {
       });
     }
 
-    const token = jwt.sign(
-      { userId: user.id, email: user.email },
-      process.env.JWT_SECRET as string,
-      { expiresIn: "1h" }
-    );
+    const token = signSession(user);
 
     res.json({
       success: true,
@@ -218,7 +243,7 @@ router.post("/reset-password", resetLimiter, async (req, res) => {
 
     const passwordHash = await bcrypt.hash(parsed.data.password, 10);
     await prisma.$transaction([
-      prisma.user.update({ where: { id: record.userId }, data: { passwordHash } }),
+      prisma.user.update({ where: { id: record.userId }, data: { passwordHash, hasPassword: true } }),
       prisma.passwordReset.updateMany({
         where: { userId: record.userId, usedAt: null },
         data: { usedAt: new Date() },
@@ -235,14 +260,23 @@ router.post("/reset-password", resetLimiter, async (req, res) => {
   }
 });
 
+// "Continue with GitHub" on the login page: signs in, or creates the account, in one step.
+// A random nonce in a short-lived cookie ties the callback to this browser (login CSRF).
+router.get("/github/login", authLimiter, (_req, res) => {
+  if (!process.env.GITHUB_CLIENT_ID) return loginRedirect(res, "github_unavailable");
+  const nonce = crypto.randomBytes(16).toString("hex");
+  res.setHeader("Set-Cookie", nonceCookie(nonce, 600));
+  res.redirect(buildAuthorizeUrl({ mode: "login", nonce }));
+});
+
 // Used from curl: redirects straight to GitHub
 router.get("/github", requireAuth, (req: AuthRequest, res) => {
-  res.redirect(buildAuthorizeUrl(req.userId));
+  res.redirect(buildAuthorizeUrl({ mode: "connect", userId: req.userId as string }));
 });
 
 // Used by the Settings page: returns the GitHub link so the page can open it
 router.get("/github/url", requireAuth, (req: AuthRequest, res) => {
-  res.json({ success: true, url: buildAuthorizeUrl(req.userId) });
+  res.json({ success: true, url: buildAuthorizeUrl({ mode: "connect", userId: req.userId as string }) });
 });
 
 router.get("/github/status", requireAuth, async (req: AuthRequest, res) => {
@@ -274,6 +308,7 @@ router.get("/github/status", requireAuth, async (req: AuthRequest, res) => {
         login: data.login as string,
         avatarUrl: (data.avatar_url ?? null) as string | null,
         needsReconnect: false,
+        ...(await reviewState(user.id, user.autoReviewAll, user.lastRepoSyncAt)),
       });
     } catch (err) {
       const needsReconnect =
@@ -318,66 +353,159 @@ router.delete("/github", requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+async function reviewState(userId: string, autoReviewAll: boolean, lastSyncAt: Date | null) {
+  const [activeRepos, pausedRepos] = await Promise.all([
+    prisma.repository.count({ where: { userId, webhookId: { not: null } } }),
+    prisma.repository.count({ where: { userId, reviewsPaused: true } }),
+  ]);
+  return { activeRepos, pausedRepos, autoReviewAll, syncing: isSyncing(userId), lastSyncAt };
+}
+
+interface GithubTokens {
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: Date | null;
+}
+
+async function exchangeCode(code: string): Promise<GithubTokens | null> {
+  const { data } = await axios.post(
+    "https://github.com/login/oauth/access_token",
+    {
+      client_id: process.env.GITHUB_CLIENT_ID,
+      client_secret: process.env.GITHUB_CLIENT_SECRET,
+      code,
+    },
+    { headers: { Accept: "application/json" }, timeout: 15000 }
+  );
+  if (!data.access_token) return null;
+  return {
+    accessToken: data.access_token as string,
+    refreshToken: (data.refresh_token ?? null) as string | null,
+    expiresAt: data.expires_in ? new Date(Date.now() + Number(data.expires_in) * 1000) : null,
+  };
+}
+
+function tokenFields(tokens: GithubTokens, githubUser: { id: number; login: string }) {
+  return {
+    githubId: String(githubUser.id),
+    githubLogin: githubUser.login,
+    githubAccessToken: encryptSecret(tokens.accessToken),
+    githubRefreshToken: tokens.refreshToken ? encryptSecret(tokens.refreshToken) : null,
+    githubTokenExpiresAt: tokens.expiresAt,
+  };
+}
+
+// The primary verified email of the GitHub account (only verified emails can claim an account)
+async function verifiedEmail(accessToken: string): Promise<string | null> {
+  const { data } = await axios.get("https://api.github.com/user/emails", {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    timeout: 15000,
+  });
+  const verified = (data as { email: string; primary: boolean; verified: boolean }[]).filter(
+    (e) => e.verified
+  );
+  const chosen = verified.find((e) => e.primary) ?? verified[0];
+  return chosen ? chosen.email.toLowerCase() : null;
+}
+
+function logGithubError(label: string, err: unknown) {
+  // Log only the error type: error objects can contain tokens in their headers
+  const errCode = (err as { code?: string }).code;
+  console.error(label, errCode ?? (err instanceof Error ? err.name : "unknown"));
+  return errCode;
+}
+
 router.get("/github/callback", async (req, res) => {
   const code = req.query.code as string | undefined;
-  const state = req.query.state as string | undefined;
+  const stateParam = req.query.state as string | undefined;
 
-  if (!code || !state) return settingsRedirect(res, "error");
-
-  let userId: string;
+  let state: OAuthState;
   try {
-    const decoded = jwt.verify(state, process.env.JWT_SECRET as string) as { userId: string };
-    userId = decoded.userId;
+    const decoded = jwt.verify(stateParam ?? "", process.env.JWT_SECRET as string) as any;
+    // States made before sign-in existed carry only a userId
+    state = decoded.mode === "login" ? decoded : { mode: "connect", userId: decoded.userId };
   } catch {
     return settingsRedirect(res, "error");
   }
 
+  if (state.mode === "login") {
+    const cookieNonce = readCookie(req.headers.cookie, NONCE_COOKIE);
+    res.setHeader("Set-Cookie", nonceCookie("", 0));
+    if (!code || !cookieNonce || cookieNonce !== state.nonce) return loginRedirect(res, "github");
+    return finishGithubLogin(code, res);
+  }
+
+  if (!code) return settingsRedirect(res, "error");
+
   try {
-    const tokenResponse = await axios.post(
-      "https://github.com/login/oauth/access_token",
-      {
-        client_id: process.env.GITHUB_CLIENT_ID,
-        client_secret: process.env.GITHUB_CLIENT_SECRET,
-        code,
-      },
-      { headers: { Accept: "application/json" } }
-    );
+    const tokens = await exchangeCode(code);
+    if (!tokens) return settingsRedirect(res, "error");
 
-    const tokenData = tokenResponse.data;
-
-    if (!tokenData.access_token) return settingsRedirect(res, "error");
-
-    const githubAccessToken = tokenData.access_token as string;
-    const githubRefreshToken = (tokenData.refresh_token ?? null) as string | null;
-    const githubTokenExpiresAt = tokenData.expires_in
-      ? new Date(Date.now() + Number(tokenData.expires_in) * 1000)
-      : null;
-
-    const githubUserResponse = await axios.get("https://api.github.com/user", {
-      headers: { Authorization: `Bearer ${githubAccessToken}` },
+    const { data: githubUser } = await axios.get("https://api.github.com/user", {
+      headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      timeout: 15000,
     });
 
-    await prisma.user.update({
-      where: { id: userId },
-      data: {
-        githubId: String(githubUserResponse.data.id),
-        githubAccessToken: encryptSecret(githubAccessToken),
-        githubRefreshToken: githubRefreshToken ? encryptSecret(githubRefreshToken) : null,
-        githubTokenExpiresAt,
-      },
-    });
-
+    await prisma.user.update({ where: { id: state.userId }, data: tokenFields(tokens, githubUser) });
+    syncInBackground(state.userId);
     return settingsRedirect(res, "connected");
   } catch (err) {
-    // Log only the error type: error objects can contain tokens in their headers
-    const errCode = (err as { code?: string }).code;
-    console.error(
-      "GitHub connect failed:",
-      errCode ?? (err instanceof Error ? err.name : "unknown")
-    );
+    const errCode = logGithubError("GitHub connect failed:", err);
     // P2002 = that GitHub account is already linked to another CodeGuard user
     return settingsRedirect(res, errCode === "P2002" ? "already_linked" : "error");
   }
 });
+
+async function finishGithubLogin(code: string, res: Response) {
+  try {
+    const tokens = await exchangeCode(code);
+    if (!tokens) return loginRedirect(res, "github");
+
+    const { data: githubUser } = await axios.get("https://api.github.com/user", {
+      headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      timeout: 15000,
+    });
+    const fields = tokenFields(tokens, githubUser);
+
+    // 1. Someone who already linked this GitHub account
+    let user = await prisma.user.findUnique({ where: { githubId: fields.githubId } });
+    let created = false;
+
+    if (!user) {
+      const email = await verifiedEmail(tokens.accessToken);
+      if (!email) return loginRedirect(res, "github_email");
+
+      const existing = await prisma.user.findUnique({ where: { email } });
+      if (existing?.githubId) return loginRedirect(res, "github_other_account");
+
+      if (existing) {
+        // 2. An email/password account with the same verified email: link it
+        user = existing;
+      } else {
+        // 3. New here: create the account. It has no usable password until the user sets one.
+        const unusable = await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 10);
+        user = await prisma.user.create({
+          data: {
+            email,
+            name: (githubUser.name || githubUser.login || "").slice(0, 80) || null,
+            passwordHash: unusable,
+            hasPassword: false,
+          },
+        });
+        created = true;
+      }
+    }
+
+    user = await prisma.user.update({ where: { id: user.id }, data: fields });
+    syncInBackground(user.id);
+
+    // The token travels in the URL fragment, which browsers never send to servers
+    const token = signSession(user);
+    return res.redirect(`${frontendUrl()}/auth/callback#token=${token}${created ? "&new=1" : ""}`);
+  } catch (err) {
+    logGithubError("GitHub sign-in failed:", err);
+    return loginRedirect(res, "github");
+  }
+}
 
 export default router;

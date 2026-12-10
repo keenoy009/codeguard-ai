@@ -4,6 +4,7 @@ import { prisma } from "../prisma";
 import { requireAuth, AuthRequest } from "../middleware/requireAuth";
 import { getValidGithubToken, GithubAuthError } from "../githubToken";
 import { addReviewJob } from "../queue";
+import { dailyLimit, reviewsInLast24h, limitMessage } from "../lib/quota";
 
 const router = Router();
 
@@ -176,6 +177,69 @@ router.post("/:id/retry", requireAuth, async (req: AuthRequest, res) => {
     res.status(500).json({
       success: false,
       error: { code: "INTERNAL_ERROR", message: "Could not retry the review" },
+    });
+  }
+});
+
+// Review the pull request again from scratch (e.g. after a model change). Makes a new review,
+// so the history of earlier scores is kept. Counts towards the daily limit.
+router.post("/:id/rerun", requireAuth, async (req: AuthRequest, res) => {
+  if (!req.userId) return unauthorized(res);
+
+  try {
+    const review = await prisma.review.findFirst({
+      where: { id: req.params.id as string, pullRequest: { repository: { userId: req.userId } } },
+      include: { pullRequest: { include: { repository: true } } },
+    });
+    if (!review) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "REVIEW_NOT_FOUND", message: "Review could not be found" },
+      });
+    }
+
+    // One review in flight per pull request is enough
+    const inFlight = await prisma.review.findFirst({
+      where: { pullRequestId: review.pullRequestId, status: { in: ["queued", "processing"] } },
+      select: { id: true },
+    });
+    if (inFlight) return res.json({ success: true, reviewId: inFlight.id });
+
+    const limit = dailyLimit();
+    if ((await reviewsInLast24h(req.userId)) >= limit) {
+      return res.status(429).json({
+        success: false,
+        error: { code: "DAILY_LIMIT", message: limitMessage(limit) },
+      });
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: req.userId } });
+    const { repository } = review.pullRequest;
+    const fresh = await prisma.review.create({ data: { pullRequestId: review.pullRequestId } });
+
+    try {
+      await addReviewJob({
+        reviewId: fresh.id,
+        owner: repository.owner,
+        repo: repository.name,
+        prNumber: review.pullRequest.number,
+        ownerGithubId: user?.githubId ?? "",
+        userId: req.userId,
+      });
+    } catch (queueErr) {
+      await prisma.review.update({
+        where: { id: fresh.id },
+        data: { status: "failed", errorMessage: "Could not queue review job" },
+      });
+      throw queueErr;
+    }
+
+    res.json({ success: true, reviewId: fresh.id });
+  } catch (err) {
+    console.error("Failed to re-run review:", err);
+    res.status(500).json({
+      success: false,
+      error: { code: "INTERNAL_ERROR", message: "Could not start a new review" },
     });
   }
 });

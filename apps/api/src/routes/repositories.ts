@@ -3,7 +3,8 @@ import axios from "axios";
 import { prisma } from "../prisma";
 import { requireAuth, AuthRequest } from "../middleware/requireAuth";
 import { getValidGithubToken, GithubAuthError } from "../githubToken";
-import { getPublicApiUrl, releaseWebhook, WEBHOOK_PATH, REPO_PART } from "../lib/webhookSetup";
+import { releaseWebhook, REPO_PART, enableRepoReviews, NoAdminError, SetupError } from "../lib/webhookSetup";
+import { syncRepositories } from "../lib/repoSync";
 
 const router = Router();
 
@@ -164,91 +165,30 @@ router.post("/:owner/:repo/webhook", requireAuth, async (req: AuthRequest, res) 
     return apiError(res, 400, "INVALID_INPUT", "Invalid repository name");
   }
 
-  const secret = process.env.GITHUB_WEBHOOK_SECRET;
-  if (!secret) {
-    return apiError(res, 500, "WEBHOOK_SECRET_MISSING", "The server has no GITHUB_WEBHOOK_SECRET configured");
-  }
-
-  const publicUrl = await getPublicApiUrl();
-  if (!publicUrl) {
-    return apiError(
-      res,
-      400,
-      "PUBLIC_URL_MISSING",
-      "The server does not know its public address. Set PUBLIC_API_URL (or start ngrok when developing)."
-    );
-  }
-
-  const hookUrl = publicUrl + WEBHOOK_PATH;
-  const config = { url: hookUrl, content_type: "json", secret, insecure_ssl: "0" };
-  const hookBody = { name: "web", active: true, events: ["pull_request"], config };
-
   try {
     const token = await getTokenForRequest(req.userId);
-    const github = axios.create({
-      baseURL: `https://api.github.com/repos/${owner}/${repo}`,
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
-    });
-
-    const { data: repoData } = await github.get("");
-    if (!repoData.permissions?.admin) {
-      return apiError(
-        res,
-        403,
-        "GITHUB_NO_ADMIN",
-        "You need admin access to this repository to turn on reviews"
-      );
-    }
-
-    const githubRepoId = String(repoData.id);
-    const existing = await prisma.repository.findUnique({
-      where: { userId_githubRepoId: { userId: req.userId, githubRepoId } },
-    });
-
-    // Reuse a hook we already made, or one added by hand for this endpoint, instead of duplicating it
-    let hookId: string | null = null;
-    if (existing?.webhookId) {
-      try {
-        await github.patch(`/hooks/${existing.webhookId}`, hookBody);
-        hookId = existing.webhookId;
-      } catch (err) {
-        if (!(axios.isAxiosError(err) && err.response?.status === 404)) throw err;
-      }
-    }
-    if (!hookId) {
-      const { data: hooks } = await github.get("/hooks", { params: { per_page: 100 } });
-      const match = hooks.find((h: any) => String(h.config?.url ?? "").endsWith(WEBHOOK_PATH));
-      if (match) {
-        await github.patch(`/hooks/${match.id}`, hookBody);
-        hookId = String(match.id);
-      }
-    }
-    if (!hookId) {
-      const { data: created } = await github.post("/hooks", hookBody);
-      hookId = String(created.id);
-    }
-
-    await prisma.repository.upsert({
-      where: { userId_githubRepoId: { userId: req.userId, githubRepoId } },
-      update: {
-        owner: repoData.owner.login,
-        name: repoData.name,
-        fullName: repoData.full_name,
-        webhookId: hookId,
-      },
-      create: {
-        userId: req.userId,
-        githubRepoId,
-        owner: repoData.owner.login,
-        name: repoData.name,
-        fullName: repoData.full_name,
-        webhookId: hookId,
-      },
-    });
-
+    await enableRepoReviews({ userId: req.userId, token, owner, repo });
     res.json({ success: true, enabled: true });
   } catch (err) {
+    if (err instanceof SetupError) {
+      return apiError(res, err.code === "PUBLIC_URL_MISSING" ? 400 : 500, err.code, err.message);
+    }
+    if (err instanceof NoAdminError) {
+      return apiError(res, 403, "GITHUB_NO_ADMIN", "You need admin access to this repository to turn on reviews");
+    }
     hookAccessError(err, res);
+  }
+});
+
+// Re-check the user's GitHub repositories and turn reviews on for any new ones
+router.post("/sync", requireAuth, async (req: AuthRequest, res) => {
+  if (!req.userId) return apiError(res, 401, "UNAUTHORIZED", "Not logged in");
+  try {
+    const result = await syncRepositories(req.userId, { force: req.body?.force === true });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    if (err instanceof SetupError) return apiError(res, 400, err.code, err.message);
+    handleGithubError(err, res);
   }
 });
 
@@ -268,6 +208,10 @@ router.delete("/:owner/:repo/webhook", requireAuth, async (req: AuthRequest, res
     if (stored?.webhookId) {
       const token = await getTokenForRequest(req.userId);
       await releaseWebhook(stored, token);
+    }
+    // Remember the choice, so automatic sync does not turn reviews back on
+    if (stored) {
+      await prisma.repository.update({ where: { id: stored.id }, data: { reviewsPaused: true } });
     }
 
     res.json({ success: true, enabled: false });

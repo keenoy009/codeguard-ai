@@ -50,3 +50,108 @@ export async function releaseWebhook(
 
   await prisma.repository.update({ where: { id: repo.id }, data: { webhookId: null } });
 }
+
+// ---- Turning reviews on for one repository ----
+
+export class NoAdminError extends Error {}
+export class SetupError extends Error {
+  constructor(public code: "WEBHOOK_SECRET_MISSING" | "PUBLIC_URL_MISSING", message: string) {
+    super(message);
+  }
+}
+
+// The fields of GitHub's repository object that we use
+export interface GithubRepo {
+  id: number;
+  name: string;
+  full_name: string;
+  owner: { login: string };
+  permissions?: { admin?: boolean };
+  archived?: boolean;
+  disabled?: boolean;
+}
+
+// Where webhooks must point, or a SetupError explaining what the server is missing
+export async function webhookTarget(): Promise<{ url: string; secret: string }> {
+  const secret = process.env.GITHUB_WEBHOOK_SECRET;
+  if (!secret) {
+    throw new SetupError("WEBHOOK_SECRET_MISSING", "The server has no GITHUB_WEBHOOK_SECRET configured");
+  }
+  const publicUrl = await getPublicApiUrl();
+  if (!publicUrl) {
+    throw new SetupError(
+      "PUBLIC_URL_MISSING",
+      "The server does not know its public address. Set PUBLIC_API_URL (or start ngrok when developing)."
+    );
+  }
+  return { url: publicUrl + WEBHOOK_PATH, secret };
+}
+
+// Creates (or reuses) the GitHub webhook for a repository and records it for the user.
+// Pass `repoData` when the caller already has GitHub's repository object.
+export async function enableRepoReviews(opts: {
+  userId: string;
+  token: string;
+  owner: string;
+  repo: string;
+  repoData?: GithubRepo;
+  target?: { url: string; secret: string };
+}): Promise<void> {
+  const target = opts.target ?? (await webhookTarget());
+  const hookBody = {
+    name: "web",
+    active: true,
+    events: ["pull_request"],
+    config: { url: target.url, content_type: "json", secret: target.secret, insecure_ssl: "0" },
+  };
+
+  const github = axios.create({
+    baseURL: `https://api.github.com/repos/${opts.owner}/${opts.repo}`,
+    headers: { Authorization: `Bearer ${opts.token}`, Accept: "application/vnd.github+json" },
+    timeout: 15000,
+  });
+
+  const repoData: GithubRepo = opts.repoData ?? (await github.get("")).data;
+  if (!repoData.permissions?.admin) throw new NoAdminError("You need admin access to this repository");
+
+  const githubRepoId = String(repoData.id);
+  const existing = await prisma.repository.findUnique({
+    where: { userId_githubRepoId: { userId: opts.userId, githubRepoId } },
+  });
+
+  // Reuse a hook we already made, or one added by hand for this endpoint, instead of duplicating it
+  let hookId: string | null = null;
+  if (existing?.webhookId) {
+    try {
+      await github.patch(`/hooks/${existing.webhookId}`, hookBody);
+      hookId = existing.webhookId;
+    } catch (err) {
+      if (!(axios.isAxiosError(err) && err.response?.status === 404)) throw err;
+    }
+  }
+  if (!hookId) {
+    const { data: hooks } = await github.get("/hooks", { params: { per_page: 100 } });
+    const match = hooks.find((h: any) => String(h.config?.url ?? "").endsWith(WEBHOOK_PATH));
+    if (match) {
+      await github.patch(`/hooks/${match.id}`, hookBody);
+      hookId = String(match.id);
+    }
+  }
+  if (!hookId) {
+    const { data: created } = await github.post("/hooks", hookBody);
+    hookId = String(created.id);
+  }
+
+  const fields = {
+    owner: repoData.owner.login,
+    name: repoData.name,
+    fullName: repoData.full_name,
+    webhookId: hookId,
+    reviewsPaused: false,
+  };
+  await prisma.repository.upsert({
+    where: { userId_githubRepoId: { userId: opts.userId, githubRepoId } },
+    update: fields,
+    create: { userId: opts.userId, githubRepoId, ...fields },
+  });
+}

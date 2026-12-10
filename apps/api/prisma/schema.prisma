@@ -30,16 +30,22 @@ enum FindingCategory {
 }
 
 model User {
-  id                   String       @id @default(uuid())
-  email                String       @unique
+  id                   String          @id @default(uuid())
+  email                String          @unique
   name                 String?
   passwordHash         String
-  githubId             String?      @unique
+  githubId             String?         @unique
   githubAccessToken    String?
   githubRefreshToken   String?
   githubTokenExpiresAt DateTime?
-  commentOnPrs         Boolean      @default(false)
-  createdAt            DateTime     @default(now())
+  commentOnPrs         Boolean         @default(false)
+  // Turn reviews on for every repository the user administers, including new ones
+  autoReviewAll        Boolean         @default(true)
+  githubLogin          String?
+  lastRepoSyncAt       DateTime?
+  // False for accounts created with "Continue with GitHub" until they set a password
+  hasPassword          Boolean         @default(true)
+  createdAt            DateTime        @default(now())
   repositories         Repository[]
   passwordResets       PasswordReset[]
 }
@@ -57,16 +63,18 @@ model PasswordReset {
 }
 
 model Repository {
-  id           String        @id @default(uuid())
-  userId       String
-  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  githubRepoId String
-  owner        String
-  name         String
-  fullName     String
-  webhookId    String?
-  createdAt    DateTime      @default(now())
-  pullRequests PullRequest[]
+  id            String        @id @default(uuid())
+  userId        String
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  githubRepoId  String
+  owner         String
+  name          String
+  fullName      String
+  webhookId     String?
+  // The user turned reviews off for this repository: automatic sync leaves it alone
+  reviewsPaused Boolean       @default(false)
+  createdAt     DateTime      @default(now())
+  pullRequests  PullRequest[]
 
   @@unique([userId, githubRepoId])
   @@index([userId])
