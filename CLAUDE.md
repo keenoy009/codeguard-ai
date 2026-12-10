@@ -4,7 +4,7 @@ AI code review for GitHub pull requests. A GitHub webhook triggers a background 
 
 ## Status (as of 2026-12-11)
 
-- The full pipeline works locally and was verified live: GitHub webhook → queue → worker → AI → dashboard (Rank_Pilot PR #2 scored 25/100 with 10 findings). Dev accounts live in the local Postgres; `test@example.com` is the account with GitHub linked and the repos (Webora, Rank_Pilot, codeguard-ai). Never record credentials in this file.
+- The full pipeline works locally and was verified live: GitHub webhook → queue → worker → AI → dashboard (Rank_Pilot PR #2 scored 25/100 with 10 findings). All local dev accounts were deleted on 2026-12-11 (their GitHub webhooks removed first); the local database starts empty, so sign in with "Continue with GitHub". Never record credentials in this file.
 - **Production-readiness work is done and tested** (API 72 vitest tests, web build, Docker images). Deploy target chosen: **Render** via `render.yaml` (free plan to start) using the all-in-one root `Dockerfile`.
 - **Deployed 2026-12-11 on Render (free plan):** https://codeguard-mdv5.onrender.com (service `srv-dcdh5l142hec73c4p4p0`, Blueprint `codeguard-ai`, auto-deploys from `main`). Production GitHub OAuth App "CodeGuard AI" (callback `/backend/auth/github/callback`). Repo made public the same day.
 - Repo polish added 2026-12-11: MIT `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, issue/PR templates, Dependabot, CI Docker job, rewritten README with Deploy-to-Render button. Dependabot is limited to grouped minor/patch updates (major bumps like Prisma 7 break CI).
@@ -115,7 +115,7 @@ Vitest in `apps/api/src` (72 tests, incl. `lib/urls.test.ts`): `ai.test.ts` (sch
 
 ## Known limitations
 
-Pre-encryption GitHub tokens stay plaintext until refreshed/reconnected; JWT in `localStorage`; in-memory rate limiter (per instance); OAuth scope `repo` is broad and org repos may need the org to approve the OAuth app; only the first 300 PR files and truncated patches (30k chars) are reviewed; "Apply fix" only copies text, CodeGuard never writes code to repos; no email verification; free OpenRouter models are rate limited and get retired; the `github` link and repos of the old `test@example.com` dev account are local test data only.
+Pre-encryption GitHub tokens stay plaintext until refreshed/reconnected; JWT in `localStorage`; in-memory rate limiter (per instance); OAuth scope `repo` is broad and org repos may need the org to approve the OAuth app; only the first 300 PR files and truncated patches (30k chars) are reviewed; "Apply fix" only copies text, CodeGuard never writes code to repos; no email verification; free OpenRouter models are rate limited and get retired.
 
 ## Working agreements
 
