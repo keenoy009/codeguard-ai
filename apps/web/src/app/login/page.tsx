@@ -34,6 +34,10 @@ const GITHUB_ERRORS: Record<string, string> = {
   github_other_account:
     "That email already belongs to an account linked to a different GitHub user. Log in with your password instead.",
   github_unavailable: "GitHub sign-in is not configured on this server yet.",
+  github_denied: "You cancelled on GitHub. Press Continue with GitHub to try again.",
+  github_expired: "The sign-in took too long or was started in another browser. Please try again.",
+  github_config:
+    "GitHub refused this server's credentials, so sign-in can't finish. The site owner needs to fix the GitHub OAuth settings.",
 };
 
 const inputBase =

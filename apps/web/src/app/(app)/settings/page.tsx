@@ -25,6 +25,12 @@ const BANNERS: Record<string, { tone: "ok" | "error"; text: string }> = {
     text: "That GitHub account is already linked to another CodeGuard account.",
   },
   error: { tone: "error", text: "Could not connect GitHub. Please try again." },
+  denied: { tone: "error", text: "You cancelled on GitHub. Press Connect GitHub to try again." },
+  expired: { tone: "error", text: "The connection took too long. Please press Connect GitHub again." },
+  config: {
+    tone: "error",
+    text: "GitHub refused this server's credentials. The site owner needs to fix the GitHub OAuth settings.",
+  },
 };
 
 const inputClass =

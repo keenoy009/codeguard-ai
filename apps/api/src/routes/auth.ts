@@ -367,7 +367,17 @@ interface GithubTokens {
   expiresAt: Date | null;
 }
 
-async function exchangeCode(code: string): Promise<GithubTokens | null> {
+// GitHub answers 200 even when it refuses, with an `error` code instead of a token
+type Exchange = { tokens: GithubTokens } | { error: string };
+
+// Problems the operator must fix in the server settings, not the user
+const CONFIG_ERRORS = ["incorrect_client_credentials", "redirect_uri_mismatch"];
+
+function failureKind(error: string): "config" | "other" {
+  return CONFIG_ERRORS.includes(error) ? "config" : "other";
+}
+
+async function exchangeCode(code: string): Promise<Exchange> {
   const { data } = await axios.post(
     "https://github.com/login/oauth/access_token",
     {
@@ -377,11 +387,18 @@ async function exchangeCode(code: string): Promise<GithubTokens | null> {
     },
     { headers: { Accept: "application/json" }, timeout: 15000 }
   );
-  if (!data.access_token) return null;
+  if (!data.access_token) {
+    // Only GitHub's error code is logged (e.g. bad_verification_code), never the response
+    const error = typeof data.error === "string" ? data.error : "no_access_token";
+    console.error("GitHub token exchange refused:", error);
+    return { error };
+  }
   return {
-    accessToken: data.access_token as string,
-    refreshToken: (data.refresh_token ?? null) as string | null,
-    expiresAt: data.expires_in ? new Date(Date.now() + Number(data.expires_in) * 1000) : null,
+    tokens: {
+      accessToken: data.access_token as string,
+      refreshToken: (data.refresh_token ?? null) as string | null,
+      expiresAt: data.expires_in ? new Date(Date.now() + Number(data.expires_in) * 1000) : null,
+    },
   };
 }
 
@@ -419,27 +436,46 @@ router.get("/github/callback", async (req, res) => {
   const code = req.query.code as string | undefined;
   const stateParam = req.query.state as string | undefined;
 
+  // The user pressed "Cancel" on GitHub (or GitHub refused before asking them)
+  const githubError = typeof req.query.error === "string" ? req.query.error : null;
+
   let state: OAuthState;
   try {
     const decoded = jwt.verify(stateParam ?? "", process.env.JWT_SECRET as string) as any;
     // States made before sign-in existed carry only a userId
     state = decoded.mode === "login" ? decoded : { mode: "connect", userId: decoded.userId };
   } catch {
-    return settingsRedirect(res, "error");
+    console.error("GitHub callback: state missing, invalid or expired");
+    return githubError ? loginRedirect(res, "github_denied") : settingsRedirect(res, "expired");
   }
 
   if (state.mode === "login") {
     const cookieNonce = readCookie(req.headers.cookie, NONCE_COOKIE);
     res.setHeader("Set-Cookie", nonceCookie("", 0));
-    if (!code || !cookieNonce || cookieNonce !== state.nonce) return loginRedirect(res, "github");
+    if (githubError) {
+      console.error("GitHub sign-in: GitHub returned", githubError);
+      return loginRedirect(res, githubError === "access_denied" ? "github_denied" : "github");
+    }
+    if (!cookieNonce || cookieNonce !== state.nonce) {
+      console.error(`GitHub sign-in: nonce cookie ${cookieNonce ? "does not match" : "missing"}`);
+      return loginRedirect(res, "github_expired");
+    }
+    if (!code) return loginRedirect(res, "github");
     return finishGithubLogin(code, res);
   }
 
+  if (githubError) {
+    console.error("GitHub connect: GitHub returned", githubError);
+    return settingsRedirect(res, githubError === "access_denied" ? "denied" : "error");
+  }
   if (!code) return settingsRedirect(res, "error");
 
   try {
-    const tokens = await exchangeCode(code);
-    if (!tokens) return settingsRedirect(res, "error");
+    const exchange = await exchangeCode(code);
+    if ("error" in exchange) {
+      return settingsRedirect(res, failureKind(exchange.error) === "config" ? "config" : "error");
+    }
+    const { tokens } = exchange;
 
     const { data: githubUser } = await axios.get("https://api.github.com/user", {
       headers: { Authorization: `Bearer ${tokens.accessToken}` },
@@ -458,8 +494,11 @@ router.get("/github/callback", async (req, res) => {
 
 async function finishGithubLogin(code: string, res: Response) {
   try {
-    const tokens = await exchangeCode(code);
-    if (!tokens) return loginRedirect(res, "github");
+    const exchange = await exchangeCode(code);
+    if ("error" in exchange) {
+      return loginRedirect(res, failureKind(exchange.error) === "config" ? "github_config" : "github");
+    }
+    const { tokens } = exchange;
 
     const { data: githubUser } = await axios.get("https://api.github.com/user", {
       headers: { Authorization: `Bearer ${tokens.accessToken}` },

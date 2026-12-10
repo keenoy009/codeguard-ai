@@ -73,13 +73,29 @@ describe("GET /auth/github/login", () => {
 describe("GitHub sign-in callback", () => {
   it("rejects a callback whose nonce does not match this browser (login CSRF)", async () => {
     const res = await callback(loginState("a".repeat(32)), `cg_oauth_nonce=${"b".repeat(32)}`);
-    expect(res.headers.get("location")).toBe("https://app.example.com/login?error=github");
+    expect(res.headers.get("location")).toBe("https://app.example.com/login?error=github_expired");
     expect(axiosPost).not.toHaveBeenCalled();
   });
 
   it("rejects a callback without the nonce cookie", async () => {
     const res = await callback(loginState("a".repeat(32)));
-    expect(res.headers.get("location")).toBe("https://app.example.com/login?error=github");
+    expect(res.headers.get("location")).toBe("https://app.example.com/login?error=github_expired");
+  });
+
+  it("says so when GitHub refuses the server's client secret", async () => {
+    const nonce = "9".repeat(32);
+    axiosPost.mockResolvedValue({ data: { error: "incorrect_client_credentials" } });
+    const res = await callback(loginState(nonce), `cg_oauth_nonce=${nonce}`);
+    expect(res.headers.get("location")).toBe("https://app.example.com/login?error=github_config");
+  });
+
+  it("handles the user pressing Cancel on GitHub", async () => {
+    const nonce = "8".repeat(32);
+    const res = await fetch(
+      `${base}/auth/github/callback?error=access_denied&state=${encodeURIComponent(loginState(nonce))}`,
+      { redirect: "manual", headers: { Cookie: `cg_oauth_nonce=${nonce}` } }
+    );
+    expect(res.headers.get("location")).toBe("https://app.example.com/login?error=github_denied");
   });
 
   it("creates an account from the verified GitHub email and starts automatic reviews", async () => {
@@ -141,6 +157,13 @@ describe("GitHub connect callback (from Settings)", () => {
     expect(res.headers.get("location")).toBe("https://app.example.com/settings?github=connected");
     expect(prismaMock.user.update.mock.calls[0][0].where).toEqual({ id: "u1" });
     expect(syncInBackground).toHaveBeenCalledWith("u1");
+  });
+
+  it("reports a server configuration problem from Settings too", async () => {
+    axiosPost.mockResolvedValue({ data: { error: "incorrect_client_credentials" } });
+    const state = jwt.sign({ mode: "connect", userId: "u1" }, SECRET, { expiresIn: "10m" });
+    const res = await callback(state);
+    expect(res.headers.get("location")).toBe("https://app.example.com/settings?github=config");
   });
 
   it("still accepts states made before sign-in existed", async () => {
