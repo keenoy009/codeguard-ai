@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { apiFetch, getToken, setToken, ApiError } from "@/lib/api";
 
 type Mode = "login" | "register";
@@ -283,6 +284,14 @@ export default function LoginPage() {
               )}
             </div>
 
+            {mode === "login" && (
+              <div className="-mt-1 text-right">
+                <Link href="/forgot-password" className="text-xs text-indigo-300 transition hover:text-indigo-200">
+                  Forgot password?
+                </Link>
+              </div>
+            )}
+
             {error && (
               <p
                 role="alert"
@@ -302,7 +311,12 @@ export default function LoginPage() {
           </form>
 
           <p className="mt-6 text-xs leading-relaxed text-slate-500">
-            AI findings are suggestions, not guarantees. Always verify them before acting.
+            AI findings are suggestions, not guarantees. Always verify them before acting. Your
+            pull request code is sent to an AI provider to be reviewed;{" "}
+            <Link href="/privacy" className="underline hover:text-slate-300">
+              read how it is handled
+            </Link>
+            .
           </p>
         </div>
       </section>

@@ -3,10 +3,87 @@ import { prisma } from "../prisma";
 import { addReviewJob } from "../queue";
 import { verifySignature } from "../lib/signature";
 import { redisConnection } from "../redis";
+import { dailyLimit, reviewsInLast24h, limitMessage, LIMIT_MESSAGE_PREFIX } from "../lib/quota";
 
 const router = Router();
 
 const REVIEW_ACTIONS = ["opened", "synchronize", "reopened"];
+
+// Saves the repository and pull request for one user and queues a review. Returns false when
+// the user is over their daily limit (a visible "failed" review explains why).
+async function queueReviewFor(
+  userId: string,
+  payload: { number: number; repository: any; pull_request: any },
+  ownerGithubId: string
+): Promise<boolean> {
+  const { number, repository, pull_request } = payload;
+
+  const dbRepo = await prisma.repository.upsert({
+    where: { userId_githubRepoId: { userId, githubRepoId: String(repository.id) } },
+    update: {
+      owner: repository.owner.login,
+      name: repository.name,
+      fullName: repository.full_name,
+    },
+    create: {
+      userId,
+      githubRepoId: String(repository.id),
+      owner: repository.owner.login,
+      name: repository.name,
+      fullName: repository.full_name,
+    },
+  });
+
+  const dbPr = await prisma.pullRequest.upsert({
+    where: { repositoryId_number: { repositoryId: dbRepo.id, number } },
+    update: { title: pull_request.title, author: pull_request.user.login },
+    create: {
+      repositoryId: dbRepo.id,
+      number,
+      title: pull_request.title,
+      author: pull_request.user.login,
+    },
+  });
+
+  const limit = dailyLimit();
+  if ((await reviewsInLast24h(userId)) >= limit) {
+    // Leave one explanation per pull request instead of one per push
+    const latest = await prisma.review.findFirst({
+      where: { pullRequestId: dbPr.id },
+      orderBy: { createdAt: "desc" },
+      select: { errorMessage: true },
+    });
+    if (!latest?.errorMessage?.startsWith(LIMIT_MESSAGE_PREFIX)) {
+      await prisma.review.create({
+        data: { pullRequestId: dbPr.id, status: "failed", errorMessage: limitMessage(limit) },
+      });
+    }
+    console.log(`User ${userId} is over the daily review limit (${limit}), skipped ${repository.full_name}#${number}`);
+    return false;
+  }
+
+  const review = await prisma.review.create({ data: { pullRequestId: dbPr.id } });
+
+  try {
+    await addReviewJob({
+      reviewId: review.id,
+      owner: repository.owner.login,
+      repo: repository.name,
+      prNumber: number,
+      ownerGithubId,
+      userId,
+    });
+  } catch (queueErr) {
+    await prisma.review.update({
+      where: { id: review.id },
+      data: { status: "failed", errorMessage: "Could not queue review job" },
+    });
+    throw queueErr;
+  }
+
+  console.log(`Review ${review.id} queued for ${repository.full_name}#${number}`);
+  return true;
+}
 
 router.post("/github", async (req: any, res) => {
   const signature = req.headers["x-hub-signature-256"] as string | undefined;
@@ -33,7 +110,9 @@ router.post("/github", async (req: any, res) => {
   if (dedupeKey) {
     try {
       const first = await redisConnection.set(dedupeKey, "1", "EX", 86400, "NX");
-      if (first === null) return res.status(200).json({ received: true, queued: false, duplicate: true });
+      if (first === null) {
+        return res.status(200).json({ received: true, queued: false, duplicate: true });
+      }
     } catch {
       // Redis hiccup: better to risk a duplicate review than to drop the event
     }
@@ -42,75 +121,32 @@ router.post("/github", async (req: any, res) => {
   try {
     const ownerGithubId = String(repository.owner.id);
 
-    // Repos enabled from the dashboard belong to whoever enabled them (this also covers
-    // organisation repos); older hand-made webhooks fall back to the repository owner.
-    const enabledRepo = await prisma.repository.findFirst({
+    // Everyone who enabled reviews on this repository gets their own review (this also
+    // covers organisation repos). Older hand-made webhooks fall back to the repo owner.
+    const enabled = await prisma.repository.findMany({
       where: { githubRepoId: String(repository.id), webhookId: { not: null } },
+      select: { userId: true },
     });
-    const user = await prisma.user.findUnique({
-      where: enabledRepo ? { id: enabledRepo.userId } : { githubId: ownerGithubId },
-    });
+    let userIds = Array.from(new Set(enabled.map((r) => r.userId)));
 
-    if (!user) {
-      console.log(`Ignored ${repository.full_name}#${number}: owner has no CodeGuard account`);
+    if (userIds.length === 0) {
+      const owner = await prisma.user.findUnique({ where: { githubId: ownerGithubId } });
+      if (owner) userIds = [owner.id];
+    }
+
+    if (userIds.length === 0) {
+      console.log(`Ignored ${repository.full_name}#${number}: nobody has enabled reviews for it`);
       return res.status(200).json({ received: true, queued: false });
     }
 
-    const dbRepo = await prisma.repository.upsert({
-      where: {
-        userId_githubRepoId: {
-          userId: user.id,
-          githubRepoId: String(repository.id),
-        },
-      },
-      update: {
-        owner: repository.owner.login,
-        name: repository.name,
-        fullName: repository.full_name,
-      },
-      create: {
-        userId: user.id,
-        githubRepoId: String(repository.id),
-        owner: repository.owner.login,
-        name: repository.name,
-        fullName: repository.full_name,
-      },
-    });
-
-    const dbPr = await prisma.pullRequest.upsert({
-      where: { repositoryId_number: { repositoryId: dbRepo.id, number } },
-      update: { title: pull_request.title, author: pull_request.user.login },
-      create: {
-        repositoryId: dbRepo.id,
-        number,
-        title: pull_request.title,
-        author: pull_request.user.login,
-      },
-    });
-
-    const review = await prisma.review.create({
-      data: { pullRequestId: dbPr.id },
-    });
-
-    try {
-      await addReviewJob({
-        reviewId: review.id,
-        owner: repository.owner.login,
-        repo: repository.name,
-        prNumber: number,
-        ownerGithubId,
-        userId: user.id,
-      });
-    } catch (queueErr) {
-      await prisma.review.update({
-        where: { id: review.id },
-        data: { status: "failed", errorMessage: "Could not queue review job" },
-      });
-      throw queueErr;
+    let queued = 0;
+    for (const userId of userIds) {
+      if (await queueReviewFor(userId, { number, repository, pull_request }, ownerGithubId)) {
+        queued += 1;
+      }
     }
 
-    console.log(`Review ${review.id} queued for ${repository.full_name}#${number}`);
-    return res.status(200).json({ received: true, queued: true });
+    return res.status(200).json({ received: true, queued: queued > 0 });
   } catch (err) {
     console.error("Webhook handling failed:", err);
     if (dedupeKey) await redisConnection.del(dedupeKey).catch(() => {});

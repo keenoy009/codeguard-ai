@@ -41,6 +41,19 @@ model User {
   commentOnPrs         Boolean      @default(false)
   createdAt            DateTime     @default(now())
   repositories         Repository[]
+  passwordResets       PasswordReset[]
+}
+
+model PasswordReset {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
 }
 
 model Repository {

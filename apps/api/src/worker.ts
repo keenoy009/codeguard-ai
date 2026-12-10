@@ -4,6 +4,7 @@ import { redisConnection } from "./redis";
 import { prisma } from "./prisma";
 import { fetchPullRequest, fetchPullRequestFiles, upsertPullRequestComment } from "./github";
 import { formatReviewComment } from "./lib/comment";
+import { publicFrontendUrl } from "./lib/urls";
 import { getValidGithubToken, GithubAuthError } from "./githubToken";
 import { reviewPullRequest, AiConfigError } from "./ai";
 
@@ -100,7 +101,7 @@ const worker = new Worker(
           where: { reviews: { some: { id: reviewId } } },
           select: { id: true, githubCommentId: true },
         });
-        const base = process.env.FRONTEND_URL;
+        const base = publicFrontendUrl();
         const commentId = await upsertPullRequestComment(
           token,
           owner,

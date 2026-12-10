@@ -1,5 +1,6 @@
 import express, { NextFunction, Request, Response } from "express";
 import { checkEnv } from "./config";
+import { rateLimit } from "./middleware/rateLimit";
 import authRoutes from "./routes/auth";
 import accountRoutes from "./routes/account";
 import repositoryRoutes from "./routes/repositories";
@@ -38,6 +39,13 @@ app.use(
   })
 );
 
+// One IP cannot hammer the API. GitHub's webhooks are exempt: they come from shared addresses
+// and are protected by their signature instead.
+const apiLimiter = rateLimit({ windowMs: 60 * 1000, max: 600 });
+app.use((req, res, next) =>
+  req.path.startsWith("/api/webhooks") ? next() : apiLimiter(req, res, next)
+);
+
 app.get("/health", (req, res) => {
   res.json({ status: "ok" });
 });
@@ -74,9 +82,14 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   });
 });
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`API running on http://localhost:${PORT}`);
 });
+
+// Finish in-flight requests when the host stops or redeploys the service
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => server.close(() => process.exit(0)));
+}
 
 // The API runs the review worker in the same process by default, so one command starts
 // everything. For a separate worker process (larger deployments) set RUN_WORKER=false

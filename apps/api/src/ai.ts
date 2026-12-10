@@ -101,51 +101,82 @@ function extractJson(text: string): unknown {
   return JSON.parse(text.slice(start, end + 1));
 }
 
-// Problems retrying cannot fix (wrong key, retired model): the worker fails the review at once
-export class AiConfigError extends Error {}
+// Problems retrying cannot fix (wrong key, retired model): the worker fails the review at once.
+// `fatal` means every other model would fail the same way, so the fallback list is skipped.
+export class AiConfigError extends Error {
+  fatal: boolean;
+  constructor(message: string, fatal = false) {
+    super(message);
+    this.fatal = fatal;
+  }
+}
 
-function explainAiError(err: unknown): Error {
+// OPENROUTER_MODEL can hold several models separated by commas. They are tried in order, so
+// a retired or rate-limited free model does not stop reviews.
+export function parseModels(raw: string | undefined): string[] {
+  return (raw ?? "")
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+}
+
+function explainAiError(err: unknown, model: string): Error {
   if (!axios.isAxiosError(err) || !err.response) return err as Error;
   const status = err.response.status;
   const detail = String(err.response.data?.error?.message ?? "").slice(0, 200);
   if (status === 401 || status === 403) {
-    return new AiConfigError("The AI provider rejected OPENROUTER_API_KEY. Check the key.");
+    return new AiConfigError("The AI provider rejected OPENROUTER_API_KEY. Check the key.", true);
+  }
+  if (status === 402) {
+    return new AiConfigError("The AI provider says the account is out of credits.", true);
   }
   if (status === 404) {
     return new AiConfigError(
-      `The AI model "${process.env.OPENROUTER_MODEL}" was not found. Set OPENROUTER_MODEL to a model that still exists on OpenRouter.`
+      `The AI model "${model}" was not found. Set OPENROUTER_MODEL to a model that still exists on OpenRouter.`
     );
   }
-  if (status === 402) {
-    return new AiConfigError("The AI provider says the account is out of credits.");
-  }
-  return new Error(`AI provider error ${status}${detail ? `: ${detail}` : ""}`);
+  return new Error(`AI provider error ${status} for ${model}${detail ? `: ${detail}` : ""}`);
 }
 
-export async function reviewPullRequest(pr: PrInput): Promise<Review> {
-  let data;
-  try {
-    ({ data } = await axios.post(
-      "https://openrouter.ai/api/v1/chat/completions",
-      {
-        model: process.env.OPENROUTER_MODEL,
-        temperature: 0.2,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: buildUserMessage(pr) },
-        ],
-      },
-      {
-        headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
-        timeout: 120000,
-      }
-    ));
-  } catch (err) {
-    throw explainAiError(err);
-  }
+async function callModel(model: string, pr: PrInput): Promise<Review> {
+  const { data } = await axios.post(
+    "https://openrouter.ai/api/v1/chat/completions",
+    {
+      model,
+      temperature: 0.2,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: buildUserMessage(pr) },
+      ],
+    },
+    {
+      headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
+      timeout: 120000,
+    }
+  );
 
   const reply = data?.choices?.[0]?.message?.content;
   if (!reply) throw new Error("AI returned an empty reply");
 
   return reviewSchema.parse(extractJson(reply));
+}
+
+export async function reviewPullRequest(pr: PrInput): Promise<Review> {
+  const models = parseModels(process.env.OPENROUTER_MODEL);
+  if (models.length === 0) {
+    throw new AiConfigError("OPENROUTER_MODEL is not set", true);
+  }
+
+  let lastError: unknown;
+  for (const model of models) {
+    try {
+      return await callModel(model, pr);
+    } catch (err) {
+      const explained = explainAiError(err, model);
+      if (explained instanceof AiConfigError && explained.fatal) throw explained;
+      if (models.length > 1) console.warn(`Model ${model} failed, trying the next one: ${explained.message}`);
+      lastError = explained;
+    }
+  }
+  throw lastError;
 }

@@ -3,7 +3,7 @@ import axios from "axios";
 import { prisma } from "../prisma";
 import { requireAuth, AuthRequest } from "../middleware/requireAuth";
 import { getValidGithubToken, GithubAuthError } from "../githubToken";
-import { getPublicApiUrl, WEBHOOK_PATH, REPO_PART } from "../lib/webhookSetup";
+import { getPublicApiUrl, releaseWebhook, WEBHOOK_PATH, REPO_PART } from "../lib/webhookSetup";
 
 const router = Router();
 
@@ -267,16 +267,7 @@ router.delete("/:owner/:repo/webhook", requireAuth, async (req: AuthRequest, res
 
     if (stored?.webhookId) {
       const token = await getTokenForRequest(req.userId);
-      try {
-        await axios.delete(
-          `https://api.github.com/repos/${owner}/${repo}/hooks/${stored.webhookId}`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-      } catch (err) {
-        // Already gone on GitHub: nothing left to delete
-        if (!(axios.isAxiosError(err) && err.response?.status === 404)) throw err;
-      }
-      await prisma.repository.update({ where: { id: stored.id }, data: { webhookId: null } });
+      await releaseWebhook(stored, token);
     }
 
     res.json({ success: true, enabled: false });

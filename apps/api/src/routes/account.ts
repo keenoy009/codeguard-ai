@@ -3,6 +3,8 @@ import bcrypt from "bcrypt";
 import { z } from "zod";
 import { prisma } from "../prisma";
 import { requireAuth, AuthRequest } from "../middleware/requireAuth";
+import { getValidGithubToken } from "../githubToken";
+import { releaseWebhook } from "../lib/webhookSetup";
 
 const router = Router();
 
@@ -217,6 +219,17 @@ router.delete("/me", requireAuth, async (req: AuthRequest, res) => {
 
     const matches = await bcrypt.compare(parsed.data.password, user.passwordHash);
     if (!matches) return wrongPassword(res, "Password is incorrect");
+
+    // Best effort: take our webhooks off GitHub so it stops sending events for this account
+    try {
+      const repos = await prisma.repository.findMany({ where: { userId, webhookId: { not: null } } });
+      if (repos.length > 0) {
+        const token = await getValidGithubToken(user);
+        for (const repo of repos) await releaseWebhook(repo, token).catch(() => {});
+      }
+    } catch {
+      // GitHub not connected or token expired: the webhooks are simply left behind
+    }
 
     await prisma.user.delete({ where: { id: userId } });
     res.json({ success: true });

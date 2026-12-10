@@ -13,7 +13,7 @@ vi.mock("axios", () => {
 
 const prismaMock = {
   user: { findUnique: vi.fn() },
-  repository: { findUnique: vi.fn(), findFirst: vi.fn(), upsert: vi.fn(), update: vi.fn() },
+  repository: { findUnique: vi.fn(), findFirst: vi.fn(), upsert: vi.fn(), update: vi.fn(), count: vi.fn().mockResolvedValue(0) },
 };
 vi.mock("../prisma", () => ({ prisma: prismaMock }));
 vi.mock("../githubToken", () => ({
@@ -44,6 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   prismaMock.user.findUnique.mockResolvedValue({ id: "user-1" });
   prismaMock.repository.findUnique.mockResolvedValue(null);
+  prismaMock.repository.count.mockResolvedValue(0);
   gh.get.mockImplementation(async (path: string) =>
     path === ""
       ? { data: { id: 42, name: "repo", full_name: "me/repo", owner: { login: "me" }, permissions: { admin: true } } }
@@ -108,11 +109,20 @@ describe("POST /api/repositories/:owner/:repo/webhook", () => {
 
 describe("DELETE /api/repositories/:owner/:repo/webhook", () => {
   it("removes the hook on GitHub and clears the stored id", async () => {
-    prismaMock.repository.findFirst.mockResolvedValue({ id: "r1", webhookId: "777" });
+    prismaMock.repository.findFirst.mockResolvedValue({ id: "r1", githubRepoId: "42", owner: "me", name: "repo", webhookId: "777" });
     axiosDelete.mockResolvedValue({});
     const res = await fetch(`${base}/api/repositories/me/repo/webhook`, { method: "DELETE", headers: auth() });
     expect(res.status).toBe(200);
     expect(axiosDelete.mock.calls[0][0]).toContain("/repos/me/repo/hooks/777");
+    expect(prismaMock.repository.update).toHaveBeenCalledWith({ where: { id: "r1" }, data: { webhookId: null } });
+  });
+
+  it("keeps the GitHub hook when another user still uses it", async () => {
+    prismaMock.repository.findFirst.mockResolvedValue({ id: "r1", githubRepoId: "42", owner: "me", name: "repo", webhookId: "777" });
+    prismaMock.repository.count.mockResolvedValue(1);
+    const res = await fetch(`${base}/api/repositories/me/repo/webhook`, { method: "DELETE", headers: auth() });
+    expect(res.status).toBe(200);
+    expect(axiosDelete).not.toHaveBeenCalled();
     expect(prismaMock.repository.update).toHaveBeenCalledWith({ where: { id: "r1" }, data: { webhookId: null } });
   });
 

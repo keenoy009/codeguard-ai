@@ -7,12 +7,17 @@ import { prisma } from "../prisma";
 import { requireAuth, AuthRequest } from "../middleware/requireAuth";
 import { encryptSecret } from "../lib/crypto";
 import { rateLimit } from "../middleware/rateLimit";
+import { sendEmail } from "../lib/email";
+import { newResetToken, hashToken } from "../lib/passwordReset";
 import { getValidGithubToken, GithubAuthError } from "../githubToken";
+import { frontendUrl, githubCallbackUrl } from "../lib/urls";
 
 const router = Router();
 
 // Slow down password guessing and mass sign-ups
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20 });
+const forgotLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 5 });
+const resetLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 10 });
 
 const emailField = z
   .string()
@@ -49,10 +54,6 @@ function unauthorized(res: Response) {
   });
 }
 
-function frontendUrl(): string {
-  return process.env.FRONTEND_URL ?? "http://localhost:3000";
-}
-
 function buildAuthorizeUrl(userId: string | undefined): string {
   const state = jwt.sign({ userId }, process.env.JWT_SECRET as string, {
     expiresIn: "10m",
@@ -60,8 +61,7 @@ function buildAuthorizeUrl(userId: string | undefined): string {
 
   const params = new URLSearchParams({
     client_id: process.env.GITHUB_CLIENT_ID as string,
-    redirect_uri:
-      process.env.GITHUB_CALLBACK_URL ?? "http://localhost:4000/auth/github/callback",
+    redirect_uri: githubCallbackUrl(),
     scope: "repo",
     state,
   });
@@ -157,6 +157,80 @@ router.post("/login", authLimiter, async (req, res) => {
     res.status(500).json({
       success: false,
       error: { code: "INTERNAL_ERROR", message: "Could not log in" },
+    });
+  }
+});
+
+const forgotSchema = z.object({ email: emailField });
+
+const resetSchema = z.object({
+  token: z.string().min(20).max(200),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(72, "Password must be at most 72 characters"),
+});
+
+// Always answers the same way, so nobody can use this form to find out who has an account
+router.post("/forgot-password", forgotLimiter, async (req, res) => {
+  const parsed = forgotSchema.safeParse(req.body);
+  if (!parsed.success) return invalid(res, parsed.error.issues[0]?.message ?? "Invalid input");
+
+  try {
+    const user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
+
+    if (user) {
+      const { token, tokenHash, expiresAt } = newResetToken();
+      // Only the newest link works
+      await prisma.passwordReset.deleteMany({ where: { userId: user.id, usedAt: null } });
+      await prisma.passwordReset.create({ data: { userId: user.id, tokenHash, expiresAt } });
+
+      const link = `${frontendUrl()}/reset-password?token=${token}`;
+      // Not awaited: the response time must not reveal whether the account exists
+      sendEmail(
+        user.email,
+        "Reset your CodeGuard AI password",
+        `Hi${user.name ? " " + user.name : ""},\n\nUse this link to choose a new password. It works once and expires in 1 hour:\n\n${link}\n\nIf you did not ask for this, you can ignore this email.`
+      ).catch((err) => console.error("Could not send reset email:", err instanceof Error ? err.message : err));
+    }
+  } catch (err) {
+    console.error("Forgot password failed:", err);
+  }
+
+  res.json({ success: true });
+});
+
+router.post("/reset-password", resetLimiter, async (req, res) => {
+  const parsed = resetSchema.safeParse(req.body);
+  if (!parsed.success) return invalid(res, parsed.error.issues[0]?.message ?? "Invalid input");
+
+  try {
+    const record = await prisma.passwordReset.findUnique({
+      where: { tokenHash: hashToken(parsed.data.token) },
+    });
+
+    if (!record || record.usedAt || record.expiresAt.getTime() < Date.now()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "INVALID_TOKEN", message: "This reset link is invalid or has expired" },
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(parsed.data.password, 10);
+    await prisma.$transaction([
+      prisma.user.update({ where: { id: record.userId }, data: { passwordHash } }),
+      prisma.passwordReset.updateMany({
+        where: { userId: record.userId, usedAt: null },
+        data: { usedAt: new Date() },
+      }),
+    ]);
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Reset password failed:", err);
+    res.status(500).json({
+      success: false,
+      error: { code: "INTERNAL_ERROR", message: "Could not reset the password" },
     });
   }
 });
