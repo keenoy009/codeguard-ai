@@ -3,7 +3,7 @@
 #   docker build -t codeguard .
 # For separate API and web containers, see apps/api/Dockerfile and apps/web/Dockerfile.
 
-FROM node:22-slim AS base
+FROM node:25-slim AS base
 # Prisma's engine needs OpenSSL
 RUN apt-get update -y && apt-get install -y --no-install-recommends openssl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
