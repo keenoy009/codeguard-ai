@@ -4,6 +4,8 @@ node_modules/
 # Environment variables
 .env
 .env.*
+!.env.example
+!.env.production.example
 
 # Prisma generated files
 apps/api/src/generated/prisma/
@@ -14,3 +16,9 @@ apps/api/src/generated/prisma/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Build output
+dist/
+.next/
+*.tsbuildinfo
+coverage/

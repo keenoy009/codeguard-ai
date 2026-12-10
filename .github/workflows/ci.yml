@@ -5,12 +5,22 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push to the same branch cancels the older run
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   checks:
+    name: Type-check, test and build
     runs-on: ubuntu-latest
     env:
       # Placeholder so Prisma can generate its client; no database is used in CI
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/codeguard_ci
+      NEXT_TELEMETRY_DISABLED: 1
 
     steps:
       - uses: actions/checkout@v4
@@ -31,10 +41,35 @@ jobs:
         run: npx tsc --noEmit
         working-directory: apps/api
 
+      - name: Build API (production compile)
+        run: npx tsc -p tsconfig.build.json --noEmit
+        working-directory: apps/api
+
       - name: Run API tests
         run: npx vitest run
         working-directory: apps/api
 
+      - name: Cache Next.js build
+        uses: actions/cache@v4
+        with:
+          path: apps/web/.next/cache
+          key: next-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('apps/web/src/**') }}
+          restore-keys: next-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
+
       - name: Build web app
         run: npm run build
         working-directory: apps/web
+
+  docker:
+    name: Docker image (Render)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build all-in-one image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

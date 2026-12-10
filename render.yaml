@@ -1,0 +1,61 @@
+# Render Blueprint: one click creates everything CodeGuard needs.
+#   https://render.com/deploy?repo=https://github.com/keenoy009/codeguard-ai
+# One public web service (web app + API + review worker, built from /Dockerfile), PostgreSQL
+# and Redis (Key Value). The app works out its own public URL from RENDER_EXTERNAL_URL.
+# Secrets marked `sync: false` are asked for when you create the Blueprint. See DEPLOY.md.
+
+services:
+  - type: web
+    name: codeguard
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /backend/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: codeguard-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: codeguard-redis
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GITHUB_WEBHOOK_SECRET
+        generateValue: true
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      # Comma separated, tried in order. Free models are rate limited and get retired.
+      - key: OPENROUTER_MODEL
+        value: nvidia/nemotron-3-ultra-550b-a55b:free,google/gemma-4-31b-it:free
+      - key: REVIEW_DAILY_LIMIT
+        value: "25"
+      # Optional: without it, password-reset links are only written to the log
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      # Render's proxy sits in front of the app; this lets rate limits see the real client IP
+      - key: TRUST_PROXY
+        value: "1"
+
+  - type: keyvalue
+    name: codeguard-redis
+    plan: free
+    # BullMQ must never have its job data evicted
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+databases:
+  - name: codeguard-db
+    plan: free
+    databaseName: codeguard
+    user: codeguard
