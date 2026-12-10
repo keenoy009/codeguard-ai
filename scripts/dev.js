@@ -8,11 +8,11 @@ const apps = [
   { name: "web", dir: "apps/web", color: "\x1b[35m" },
 ];
 
-const children = apps.map(({ name, dir, color }) => {
+const children = apps.map(({ name, dir, color, port }) => {
   const child = spawn("npm run dev", {
     cwd: path.join(__dirname, "..", dir),
     shell: true,
-    env: process.env,
+    env: { ...process.env, PORT: port },
   });
   const prefix = `${color}[${name}]\x1b[0m `;
   const pipe = (stream, out) =>

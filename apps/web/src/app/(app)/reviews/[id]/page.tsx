@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "@/lib/toast";
+import { Icon } from "@/components/Icon";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { apiFetch, ApiError } from "@/lib/api";
@@ -237,6 +240,47 @@ function FindingCard({
   );
 }
 
+const STAGES = ["Queued", "Reading the diff", "AI review", "Saving findings"];
+
+// Live progress while a review runs. The server only reports queued/processing, so the
+// stages inside "processing" advance on elapsed time (a typical review takes 20-60s).
+function ReviewProgress({ status, createdAt }: { status: string; createdAt: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const elapsed = Math.max(0, Math.round((now - new Date(createdAt).getTime()) / 1000));
+  const stage = status === "queued" ? 0 : elapsed < 8 ? 1 : elapsed < 45 ? 2 : 3;
+
+  return (
+    <div className="mt-6 overflow-hidden rounded-2xl border border-indigo-400/25 bg-gradient-to-br from-indigo-500/10 to-transparent p-5">
+      <div className="flex items-center justify-between gap-4">
+        <p className="flex items-center gap-2.5 text-sm font-medium text-indigo-100">
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-indigo-300/30 border-t-indigo-200" />
+          Reviewing this pull request
+        </p>
+        <span className="font-mono text-xs tabular-nums text-indigo-200/70">{formatDuration(elapsed)}</span>
+      </div>
+      <ol className="mt-5 grid grid-cols-4 gap-2">
+        {STAGES.map((label, i) => (
+          <li key={label}>
+            <div className="h-1 overflow-hidden rounded-full bg-white/10">
+              <div
+                className={`h-full rounded-full bg-gradient-to-r from-indigo-400 to-violet-400 transition-all duration-700 ${
+                  i < stage ? "w-full" : i === stage ? "w-1/2 animate-pulse" : "w-0"
+                }`}
+              />
+            </div>
+            <p className={`mt-2 text-[11px] ${i <= stage ? "text-indigo-100" : "text-slate-500"}`}>{label}</p>
+          </li>
+        ))}
+      </ol>
+      <p className="mt-4 text-xs text-slate-400">This page updates on its own when the review is done.</p>
+    </div>
+  );
+}
+
 export default function ReviewPage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
@@ -274,7 +318,7 @@ export default function ReviewPage() {
 
   useEffect(() => {
     if (!pending) return;
-    const timer = setInterval(load, 5000);
+    const timer = setInterval(load, 3000);
     return () => clearInterval(timer);
   }, [pending, load]);
 
@@ -307,7 +351,47 @@ export default function ReviewPage() {
     };
   }, [reviewStatus, repoOwner, repoName, prNumber]);
 
+  const router = useRouter();
   const [retrying, setRetrying] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
+
+  // A fresh review of the same pull request; the old one stays in the history
+  async function rerun() {
+    setRerunning(true);
+    try {
+      const data = await apiFetch<{ reviewId: string }>(`/api/reviews/${id}/rerun`, { method: "POST" });
+      toast.success("New review started", "It usually takes under a minute.");
+      router.push(`/reviews/${data.reviewId}`);
+    } catch (err) {
+      toast.error("Could not start a new review", err instanceof ApiError ? err.message : undefined);
+      setRerunning(false);
+    }
+  }
+
+  // The whole review as Markdown, ready to paste into a PR comment, issue or chat
+  async function copyReport() {
+    if (!review) return;
+    const lines = [
+      `## CodeGuard AI review: ${review.repository.fullName} #${review.pullRequest.number}`,
+      "",
+      `**${review.pullRequest.title}**`,
+      "",
+      review.score !== null ? `**Score:** ${review.score}/100` : "",
+      review.summary ? `\n${review.summary}\n` : "",
+      ...review.findings
+        .filter((f) => !dismissed.has(f.id))
+        .map(
+          (f) =>
+            `- **[${f.severity}]** ${f.title} (\`${f.file}${f.line ? `:${f.line}` : ""}\`)\n  ${f.description}\n  _Fix:_ ${f.recommendation}`
+        ),
+    ].filter((l) => l !== "");
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      toast.success("Report copied", "Markdown is on your clipboard.");
+    } catch {
+      toast.error("Could not copy", "Your browser blocked clipboard access.");
+    }
+  }
 
   async function retry() {
     setRetrying(true);
@@ -360,7 +444,18 @@ export default function ReviewPage() {
   }
 
   if (!review) {
-    return <p className="text-sm text-slate-500">Loading review...</p>;
+    return (
+      <div className="mx-auto max-w-5xl">
+        <div className="skeleton h-4 w-24" />
+        <div className="skeleton mt-4 h-7 w-2/3" />
+        <div className="skeleton mt-3 h-4 w-1/3" />
+        <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="skeleton h-44 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
   }
 
   const { pullRequest: pr, repository, findings } = review;
@@ -402,20 +497,38 @@ export default function ReviewPage() {
             {reviewSeconds !== null && ` · reviewed in ${formatDuration(reviewSeconds)}`}
           </p>
         </div>
-        <a
-          href={`https://github.com/${repository.fullName}/pull/${pr.number}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="rounded-lg border border-white/10 px-3 py-2 text-sm text-slate-200 transition hover:bg-white/5"
-        >
-          View on GitHub
-        </a>
+        <div className="flex flex-wrap gap-2">
+          {review.status === "completed" && (
+            <>
+              <button
+                onClick={copyReport}
+                className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-2 text-sm text-slate-200 transition hover:bg-white/5"
+              >
+                <Icon name="download" size={14} /> Copy report
+              </button>
+              <button
+                onClick={rerun}
+                disabled={rerunning}
+                className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-2 text-sm text-slate-200 transition hover:bg-white/5 disabled:opacity-60"
+              >
+                <Icon name="refresh" size={14} className={rerunning ? "animate-spin" : ""} />
+                {rerunning ? "Starting..." : "Re-run review"}
+              </button>
+            </>
+          )}
+          <a
+            href={`https://github.com/${repository.fullName}/pull/${pr.number}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm font-medium text-slate-900 transition hover:bg-slate-200"
+          >
+            View on GitHub <Icon name="external" size={14} />
+          </a>
+        </div>
       </div>
 
       {pending && (
-        <div className="mt-6 animate-pulse rounded-xl border border-indigo-400/30 bg-indigo-500/10 p-5 text-sm text-indigo-200">
-          Review in progress. This page updates by itself when it&apos;s done.
-        </div>
+        <ReviewProgress status={review.status} createdAt={review.createdAt} />
       )}
 
       {review.status === "failed" && (

@@ -19,8 +19,9 @@ Every pull request gets a score, categorised findings and suggested fixes, shown
 
 ---
 
-Connect your GitHub account, press **Enable reviews** on a repository, and every pull request
-that is opened or updated is reviewed automatically in the background. Results appear in a
+Press **Continue with GitHub**, approve access, and you are done: CodeGuard turns on reviews for
+every repository you administer, and every pull request that is opened or updated is reviewed
+automatically in the background. Results appear in a
 dashboard with the actual code diff, findings pinned to their lines, and trends across your
 repositories.
 
@@ -31,12 +32,13 @@ repositories.
 ## Features
 
 **Reviews**
-- Automatic review on every push to a pull request (`opened`, `synchronize`, `reopened`)
+- Automatic review on every push to a pull request (`opened`, `synchronize`, `reopened`); drafts are skipped until marked ready for review
 - Overall score plus security, bugs, performance and maintainability scores
 - Findings by severity (critical, warning, suggestion, optimization) with a recommendation and a suggested fix
 - Split / unified diff viewer with findings pinned to lines, file explorer, PR details sidebar
 - Optional summary comment on the pull request, updated on every push
-- Dismiss findings (saved on the server) and retry failed reviews with one click
+- Dismiss findings (saved on the server), retry failed reviews, re-run any review, copy a review as Markdown
+- Live updates: new pull requests and finished reviews appear without reloading, with a progress view while a review runs
 
 **Insights**
 - Dashboard, analytics and per-repository analytics with trends
@@ -44,9 +46,15 @@ repositories.
 - "Better than X% of your reviews" ranking per pull request
 
 **GitHub integration**
-- GitHub OAuth linking with automatic token refresh
-- One-click **Enable reviews**: CodeGuard creates, updates and removes the webhook itself, and a
-  hook shared by several users is only removed when the last one turns it off
+- **Continue with GitHub**: one click signs you in (or creates your account from your verified GitHub email)
+- Automatic setup: webhooks are added to every repository you administer, new repositories are picked up
+  on your next visit, and a per-repository switch turns reviews off; a hook shared by several users is only
+  removed when the last one turns it off
+- Automatic GitHub token refresh
+
+**App**
+- Command palette (Ctrl+K) to jump to any page, action or review
+- Onboarding checklist, daily usage meter, toasts, skeleton loading, responsive sidebar
 
 **Production-ready**
 - Background jobs with BullMQ + Redis: 3 attempts with exponential backoff, no retries for errors retrying cannot fix
@@ -117,9 +125,9 @@ cd apps/api && npx prisma migrate dev && cd ../..
 npm run dev                                # API on :4000 (worker inside), web on :3000
 ```
 
-Then open http://localhost:3000, register, go to **Settings → GitHub** to connect your account,
-and press **Enable reviews** on a repository. Run `ngrok http 4000` first: the API finds the
-tunnel address by itself and uses it for the webhook.
+Then open http://localhost:3000 and press **Continue with GitHub**. Reviews are turned on for your
+repositories automatically. Run `ngrok http 4000` first: the API finds the tunnel address by itself
+and uses it for the webhooks.
 
 <details>
 <summary>Environment variables</summary>

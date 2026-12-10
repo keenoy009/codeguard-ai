@@ -8,6 +8,7 @@ import { ReviewStatus } from "@/lib/types";
 import { scoreTone, timeAgo } from "@/lib/format";
 import { SEVERITY_ORDER, SEVERITY_STYLE } from "@/lib/ui";
 import { EmptyBox, ErrorBox, PageHeader } from "@/components/ui";
+import { usePolling } from "@/lib/session";
 
 const STATUS_STYLE: Record<ReviewStatus, string> = {
   queued: "bg-slate-500/15 text-slate-300",
@@ -250,11 +251,8 @@ export default function ReviewsPage() {
 
   const pending = cards?.some((c) => c.stats?.pending) ?? false;
 
-  useEffect(() => {
-    if (!pending) return;
-    const id = setInterval(reload, 5000);
-    return () => clearInterval(id);
-  }, [pending, reload]);
+  // New pull requests show up on their own: fast while a review runs, slowly otherwise
+  usePolling(reload, pending ? 4000 : 20000);
 
   const needle = query.trim().toLowerCase();
 
@@ -297,7 +295,17 @@ export default function ReviewsPage() {
   }
 
   if (error) return <ErrorBox message={error} />;
-  if (!cards) return <p className="text-sm text-slate-500">Loading reviews...</p>;
+  if (!cards) {
+    return (
+      <div className="mx-auto max-w-5xl space-y-3">
+        <div className="skeleton h-8 w-40" />
+        <div className="skeleton h-4 w-96" />
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="skeleton h-16 rounded-2xl" />
+        ))}
+      </div>
+    );
+  }
 
   const filtering = needle.length > 0 || repoFilter !== null;
   const reviewedRepos = cards.filter((c) => (c.stats?.reviews ?? 0) > 0).length;

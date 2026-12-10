@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { apiFetch, ApiError } from "@/lib/api";
 import { FindingCategory, ReviewListItem, ReviewStatus } from "@/lib/types";
 import { scoreTone, timeAgo } from "@/lib/format";
 import { CATEGORY_COLORS, CATEGORY_LABELS } from "@/lib/ui";
-import { Profile, displayName, firstName } from "@/lib/user";
-import { Card, EmptyBox, ErrorBox, RankedRow, StatCard } from "@/components/ui";
+import { displayName, firstName } from "@/lib/user";
+import { usePolling, useSession } from "@/lib/session";
+import { toast } from "@/lib/toast";
+import { Onboarding } from "@/components/Onboarding";
+import { Icon } from "@/components/Icon";
+import { Card, ErrorBox, RankedRow, StatCard } from "@/components/ui";
 import { DonutChart, TrendChart, TrendPoint } from "@/components/charts";
 
 interface DashboardData {
@@ -39,40 +43,85 @@ function greeting(): string {
   return "Good evening";
 }
 
+function DashboardSkeleton() {
+  return (
+    <div className="mx-auto max-w-6xl">
+      <div className="skeleton h-8 w-64" />
+      <div className="skeleton mt-3 h-4 w-80" />
+      <div className="mt-6 grid gap-4 xl:grid-cols-4 sm:grid-cols-2">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="skeleton h-28 rounded-2xl" />
+        ))}
+      </div>
+      <div className="mt-4 grid gap-4 xl:grid-cols-3">
+        <div className="skeleton h-72 rounded-2xl xl:col-span-2" />
+        <div className="skeleton h-72 rounded-2xl" />
+      </div>
+    </div>
+  );
+}
+
 export default function DashboardPage() {
+  const { profile, github } = useSession();
   const [data, setData] = useState<DashboardData | null>(null);
-  const [profile, setProfile] = useState<Profile | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     apiFetch<DashboardData>("/api/dashboard")
-      .then(setData)
-      .catch((err) =>
-        setError(err instanceof ApiError ? err.message : "Could not load the dashboard")
-      );
-    apiFetch<Profile>("/api/me")
-      .then(setProfile)
-      .catch(() => {});
+      .then((d) => {
+        setData(d);
+        setError(null);
+      })
+      .catch((err) => setError(err instanceof ApiError ? err.message : "Could not load the dashboard"));
   }, []);
 
-  if (error) return <ErrorBox message={error} />;
-  if (!data) return <p className="text-sm text-slate-500">Loading dashboard...</p>;
+  useEffect(() => {
+    load();
+    const query = new URLSearchParams(window.location.search);
+    if (query.get("welcome")) {
+      toast.success("Welcome to CodeGuard AI", "Your account is ready. Reviews are being turned on for your repositories.");
+    } else if (query.get("github") === "connected") {
+      toast.success("Signed in with GitHub");
+    }
+    if (query.has("welcome") || query.has("github")) window.history.replaceState(null, "", "/dashboard");
+  }, [load]);
+
+  // New pull requests and finished reviews appear without a reload: poll fast while a
+  // review is running, slowly otherwise
+  const running = !!data?.recent.some((r) => r.status === "queued" || r.status === "processing");
+  usePolling(load, running ? 4000 : 20000);
+
+  if (error && !data) return <ErrorBox message={error} />;
+  if (!data) return <DashboardSkeleton />;
 
   const { totals, categories, trend, repositories, recent } = data;
   const name = profile ? firstName(displayName(profile.name, profile.email)) : "";
+  const connected = !!github?.connected && !github.needsReconnect;
+  const setupDone = connected && (github?.activeRepos ?? 0) > 0 && recent.length > 0;
 
   if (totals.reviews === 0 && recent.length === 0) {
     return (
-      <div className="mx-auto max-w-5xl">
+      <div className="mx-auto max-w-6xl">
         <h1 className="text-2xl font-semibold tracking-tight text-white">
           {greeting()}
-          {name ? `, ${name}` : ""}!
+          {name ? `, ${name}` : ""}
         </h1>
+        <p className="mt-1 text-sm text-slate-400">Let&apos;s get your first pull request reviewed.</p>
         <div className="mt-6">
-          <EmptyBox
-            title="No reviews yet."
-            hint="Open or update a pull request in a repo you own, and CodeGuard will review it."
-          />
+          <Onboarding hasReviews={false} />
+        </div>
+        <div className="mt-4 grid gap-4 md:grid-cols-3">
+          {[
+            { icon: "security" as const, t: "Security findings", d: "Injection, auth gaps, secrets and unsafe input, ranked by severity." },
+            { icon: "code" as const, t: "Fixes on the diff", d: "Each finding is pinned to its line with a suggested patch." },
+            { icon: "analytics" as const, t: "Quality over time", d: "Scores and trends per repository as your team ships." },
+          ].map((f) => (
+            <div key={f.t} className="rounded-2xl border border-white/10 bg-white/[0.02] p-5">
+              <Icon name={f.icon} size={18} className="text-indigo-300" />
+              <p className="mt-3 text-sm font-medium text-slate-100">{f.t}</p>
+              <p className="mt-1 text-xs leading-relaxed text-slate-500">{f.d}</p>
+            </div>
+          ))}
         </div>
       </div>
     );
@@ -88,10 +137,17 @@ export default function DashboardPage() {
           <div>
             <h1 className="text-2xl font-semibold tracking-tight text-white">
               {greeting()}
-              {name ? `, ${name}` : ""}!
+              {name ? `, ${name}` : ""}
             </h1>
-            <p className="mt-1 text-sm text-slate-400">
-              Here&apos;s what&apos;s happening with your pull request reviews.
+            <p className="mt-1 flex items-center gap-2 text-sm text-slate-400">
+              {running ? (
+                <>
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-indigo-400" />
+                  A review is running. This page updates on its own.
+                </>
+              ) : (
+                <>Here&apos;s what&apos;s happening with your pull request reviews.</>
+              )}
             </p>
           </div>
           <Link
@@ -102,6 +158,12 @@ export default function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {!setupDone && (
+        <div className="mt-6">
+          <Onboarding hasReviews={recent.length > 0} />
+        </div>
+      )}
 
       <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard

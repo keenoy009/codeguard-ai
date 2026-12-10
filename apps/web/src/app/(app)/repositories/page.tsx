@@ -8,6 +8,8 @@ import { languageColor } from "@/lib/repos";
 import { scoreTone, timeAgo } from "@/lib/format";
 import { barTone } from "@/lib/ui";
 import { EmptyBox, ErrorBox, PageHeader, StatCard } from "@/components/ui";
+import { usePolling, useSession } from "@/lib/session";
+import { GithubMark, Icon } from "@/components/Icon";
 import Sparkline from "@/components/Sparkline";
 
 type Filter = "all" | "reviewed" | "unreviewed";
@@ -134,6 +136,34 @@ function RepoCardView({ card, onChanged }: { card: RepoCard; onChanged: () => Pr
 
       {problem && <p className="mt-2 text-xs text-red-300">{problem}</p>}
 
+      <div className="mt-4 flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.02] px-3.5 py-2.5">
+        <span className="flex items-center gap-2 text-xs text-slate-300">
+          {busy ? (
+            <span className="h-3 w-3 animate-spin rounded-full border-2 border-indigo-300/30 border-t-indigo-300" />
+          ) : (
+            <span className={`h-2 w-2 rounded-full ${enabled ? "bg-emerald-400" : "bg-slate-600"}`} />
+          )}
+          Automatic reviews
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label={`Automatic reviews for ${card.fullName}`}
+          disabled={busy}
+          onClick={() => setReviews(!enabled)}
+          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition disabled:opacity-50 ${
+            enabled ? "bg-gradient-to-r from-indigo-500 to-violet-500" : "bg-white/10"
+          }`}
+        >
+          <span
+            className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+              enabled ? "translate-x-[18px]" : "translate-x-0.5"
+            }`}
+          />
+        </button>
+      </div>
+
       <div className="mt-auto grid grid-cols-2 gap-2 pt-4">
         {hasReviews ? (
           <Link
@@ -142,18 +172,10 @@ function RepoCardView({ card, onChanged }: { card: RepoCard; onChanged: () => Pr
           >
             Reviews
           </Link>
-        ) : enabled ? (
+        ) : (
           <span className={`${buttonBase} cursor-not-allowed border border-white/5 text-slate-600`}>
             Reviews
           </span>
-        ) : (
-          <button
-            onClick={() => setReviews(true)}
-            disabled={busy}
-            className={`${buttonBase} bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-lg shadow-emerald-900/40 hover:brightness-110 disabled:opacity-60`}
-          >
-            {busy ? "Enabling..." : "Enable reviews"}
-          </button>
         )}
         {group && hasData ? (
           <Link
@@ -168,23 +190,15 @@ function RepoCardView({ card, onChanged }: { card: RepoCard; onChanged: () => Pr
           </span>
         )}
       </div>
-
-      {enabled && (
-        <button
-          onClick={() => setReviews(false)}
-          disabled={busy}
-          className="mt-2 text-center text-[11px] text-slate-500 transition hover:text-slate-300 disabled:opacity-60"
-        >
-          {busy ? "Working..." : "Turn off reviews"}
-        </button>
-      )}
     </article>
   );
 }
 
 export default function RepositoriesPage() {
   const { cards, error, githubNote, reload } = useRepoCards();
+  const { github, syncing, syncRepos, connectGithub } = useSession();
   const [query, setQuery] = useState("");
+  usePolling(reload, 30000);
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("activity");
 
@@ -218,7 +232,20 @@ export default function RepositoriesPage() {
   }, [cards, query, filter, sort]);
 
   if (error) return <ErrorBox message={error} />;
-  if (!cards) return <p className="text-sm text-slate-500">Loading repositories...</p>;
+  if (!cards) {
+    return (
+      <div className="mx-auto max-w-6xl">
+        <div className="skeleton h-8 w-48" />
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="skeleton h-48 rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+  const connected = !!github?.connected && !github.needsReconnect;
+  const activeCount = cards.filter((c) => c.group?.webhookEnabled).length;
 
   const reviewedCount = cards.filter((c) => (c.stats?.reviews ?? 0) > 0).length;
   const scores = cards
@@ -235,6 +262,50 @@ export default function RepositoriesPage() {
         title="Repositories"
         subtitle="Your repositories and how their pull requests are doing."
       />
+
+      <div className="mb-6 flex flex-wrap items-center gap-4 rounded-2xl border border-white/10 bg-gradient-to-r from-indigo-500/10 via-white/[0.02] to-transparent px-5 py-4">
+        <span
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+            connected ? "bg-emerald-500/15 text-emerald-300" : "bg-white/10 text-slate-300"
+          }`}
+        >
+          <Icon name={connected ? "bolt" : "integrations"} size={18} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium text-slate-100">
+            {!connected
+              ? "Connect GitHub to review pull requests automatically"
+              : syncing
+                ? "Turning on reviews for your repositories..."
+                : `Automatic reviews are on for ${activeCount} ${activeCount === 1 ? "repository" : "repositories"}`}
+          </p>
+          <p className="mt-0.5 text-xs text-slate-500">
+            {connected
+              ? "New repositories you create are added automatically. Turn a repository off below to skip it."
+              : "One click, then every pull request you open is reviewed. No webhook setup."}
+          </p>
+        </div>
+        {connected ? (
+          <button
+            onClick={async () => {
+              await syncRepos({ force: true });
+              reload();
+            }}
+            disabled={syncing}
+            className="flex items-center gap-2 rounded-xl border border-white/10 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/5 disabled:opacity-60"
+          >
+            <Icon name="refresh" size={13} className={syncing ? "animate-spin" : ""} />
+            Sync now
+          </button>
+        ) : (
+          <button
+            onClick={connectGithub}
+            className="flex items-center gap-2 rounded-xl bg-white px-3.5 py-2 text-xs font-semibold text-slate-900 transition hover:bg-slate-200"
+          >
+            <GithubMark size={14} /> Connect GitHub
+          </button>
+        )}
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
@@ -268,7 +339,7 @@ export default function RepositoriesPage() {
         />
       </div>
 
-      {githubNote && (
+      {githubNote && connected && (
         <p className="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
           {githubNote}
         </p>

@@ -4,13 +4,9 @@ import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiFetch, clearToken, ApiError } from "@/lib/api";
 import { PROFILE_EVENT, Profile, displayName, initials } from "@/lib/user";
-
-interface GithubStatus {
-  connected: boolean;
-  login: string | null;
-  avatarUrl: string | null;
-  needsReconnect: boolean;
-}
+import { useSession } from "@/lib/session";
+import { toast } from "@/lib/toast";
+import { GithubMark, Icon } from "@/components/Icon";
 
 type TabKey = "profile" | "security" | "github" | "data";
 type Notice = { tone: "ok" | "error"; text: string } | null;
@@ -18,12 +14,12 @@ type Notice = { tone: "ok" | "error"; text: string } | null;
 const TABS: { key: TabKey; label: string; hint: string }[] = [
   { key: "profile", label: "Profile", hint: "Your name and email" },
   { key: "security", label: "Security", hint: "Password" },
-  { key: "github", label: "GitHub", hint: "Connection and webhook" },
+  { key: "github", label: "GitHub", hint: "Connection and automatic reviews" },
   { key: "data", label: "Data & account", hint: "Export, sign out, delete" },
 ];
 
 const BANNERS: Record<string, { tone: "ok" | "error"; text: string }> = {
-  connected: { tone: "ok", text: "GitHub connected." },
+  connected: { tone: "ok", text: "GitHub connected. Reviews are being turned on for your repositories." },
   already_linked: {
     tone: "error",
     text: "That GitHub account is already linked to another CodeGuard account.",
@@ -103,32 +99,55 @@ function Field({
   );
 }
 
-function CopyRow({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard can be blocked by the browser; nothing else to do
-    }
-  }
-
+// Accessible on/off switch
+function Toggle({
+  checked,
+  disabled,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: () => void;
+  label: string;
+}) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/30 px-4 py-2.5">
-      <div className="min-w-0">
-        <p className="text-[11px] uppercase tracking-wide text-slate-500">{label}</p>
-        <p className="truncate font-mono text-sm text-slate-200">{value}</p>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onChange}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition disabled:opacity-50 ${
+        checked ? "bg-gradient-to-r from-indigo-500 to-violet-500" : "bg-white/10"
+      }`}
+    >
+      <span
+        className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+          checked ? "translate-x-[22px]" : "translate-x-0.5"
+        }`}
+      />
+    </button>
+  );
+}
+
+function SettingRow({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-6 py-4">
+      <div>
+        <p className="text-sm font-medium text-slate-100">{title}</p>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">{description}</p>
       </div>
-      <button
-        type="button"
-        onClick={copy}
-        className="shrink-0 rounded-lg border border-white/10 px-3 py-1 text-xs text-slate-300 transition hover:bg-white/10"
-      >
-        {copied ? "Copied" : "Copy"}
-      </button>
+      {children}
     </div>
   );
 }
@@ -149,9 +168,10 @@ export default function SettingsPage() {
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordNotice, setPasswordNotice] = useState<Notice>(null);
 
-  const [github, setGithub] = useState<GithubStatus | null>(null);
+  const { github, syncing, syncRepos, reloadGithub, connectGithub: startConnect } = useSession();
   const [githubNotice, setGithubNotice] = useState<Notice>(null);
   const [connecting, setConnecting] = useState(false);
+  const [savingAuto, setSavingAuto] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
 
@@ -161,16 +181,9 @@ export default function SettingsPage() {
   const [dataNotice, setDataNotice] = useState<Notice>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
+  const [deleteEmail, setDeleteEmail] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [deleteNotice, setDeleteNotice] = useState<Notice>(null);
-
-  function loadGithub() {
-    apiFetch<GithubStatus>("/auth/github/status")
-      .then(setGithub)
-      .catch((err) =>
-        setGithubNotice({ tone: "error", text: errorText(err, "Could not check GitHub") })
-      );
-  }
 
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
@@ -194,8 +207,6 @@ export default function SettingsPage() {
       .catch((err) =>
         setProfileNotice({ tone: "error", text: errorText(err, "Could not load your profile") })
       );
-
-    loadGithub();
   }, []);
 
   async function toggleComment() {
@@ -206,10 +217,33 @@ export default function SettingsPage() {
     try {
       await apiFetch("/api/me", { method: "PATCH", body: JSON.stringify({ commentOnPrs: next }) });
       setProfile({ ...profile, commentOnPrs: next });
+      toast.success(next ? "PR comments turned on" : "PR comments turned off");
     } catch (err) {
       setGithubNotice({ tone: "error", text: errorText(err, "Could not save this setting") });
     } finally {
       setSavingComment(false);
+    }
+  }
+
+  async function toggleAutoReview() {
+    if (!profile) return;
+    const next = !profile.autoReviewAll;
+    setSavingAuto(true);
+    setGithubNotice(null);
+    try {
+      await apiFetch("/api/me", { method: "PATCH", body: JSON.stringify({ autoReviewAll: next }) });
+      setProfile({ ...profile, autoReviewAll: next });
+      toast.success(
+        next ? "Automatic reviews on" : "Automatic reviews off",
+        next
+          ? "Every repository you administer will be reviewed, including new ones."
+          : "Repositories that already have reviews keep them. New ones are not added."
+      );
+      if (next) setTimeout(() => reloadGithub(), 1500);
+    } catch (err) {
+      setGithubNotice({ tone: "error", text: errorText(err, "Could not save this setting") });
+    } finally {
+      setSavingAuto(false);
     }
   }
 
@@ -252,10 +286,11 @@ export default function SettingsPage() {
         method: "POST",
         body: JSON.stringify({ currentPassword, newPassword }),
       });
+      setProfile((p) => (p ? { ...p, hasPassword: true } : p));
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setPasswordNotice({ tone: "ok", text: "Password changed." });
+      setPasswordNotice({ tone: "ok", text: profile?.hasPassword ? "Password changed." : "Password set. You can now also log in with your email." });
     } catch (err) {
       setPasswordNotice({ tone: "error", text: errorText(err, "Could not change your password") });
     } finally {
@@ -266,13 +301,8 @@ export default function SettingsPage() {
   async function connectGithub() {
     setConnecting(true);
     setGithubNotice(null);
-    try {
-      const data = await apiFetch<{ url: string }>("/auth/github/url");
-      window.location.href = data.url;
-    } catch (err) {
-      setGithubNotice({ tone: "error", text: errorText(err, "Could not start the connection") });
-      setConnecting(false);
-    }
+    await startConnect();
+    setConnecting(false);
   }
 
   async function disconnectGithub() {
@@ -281,8 +311,8 @@ export default function SettingsPage() {
     try {
       await apiFetch("/auth/github", { method: "DELETE" });
       setConfirmDisconnect(false);
-      setGithubNotice({ tone: "ok", text: "GitHub disconnected." });
-      loadGithub();
+      toast.success("GitHub disconnected", "Your existing reviews are kept.");
+      reloadGithub();
     } catch (err) {
       setGithubNotice({ tone: "error", text: errorText(err, "Could not disconnect GitHub") });
     } finally {
@@ -317,7 +347,7 @@ export default function SettingsPage() {
     try {
       await apiFetch("/api/me", {
         method: "DELETE",
-        body: JSON.stringify({ password: deletePassword }),
+        body: JSON.stringify({ password: deletePassword, confirmEmail: deleteEmail }),
       });
       clearToken();
       router.replace("/login");
@@ -342,11 +372,174 @@ export default function SettingsPage() {
     : "";
   const nameChanged = nameDraft.trim() !== (profile?.name ?? "");
 
-  const githubLabel = !github?.connected
-    ? "Connect GitHub"
-    : github.needsReconnect
-      ? "Reconnect GitHub"
-      : "Reconnect";
+  const connected = !!github?.connected && !github.needsReconnect;
+
+  // One card: not connected -> one button; connected -> what is reviewed and two switches
+  function renderGithubTab() {
+    if (!github) {
+      return (
+        <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-6">
+          <div className="skeleton h-14 w-14 rounded-full" />
+          <div className="skeleton mt-4 h-4 w-48" />
+          <div className="skeleton mt-2 h-3 w-72" />
+        </section>
+      );
+    }
+
+    if (!connected) {
+      return (
+        <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-indigo-500/10 via-white/[0.02] to-transparent p-8">
+          <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-indigo-500/20 blur-3xl" />
+          <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-slate-900 shadow-xl">
+            <GithubMark size={30} />
+          </div>
+          <h2 className="relative mt-6 text-xl font-semibold text-white">
+            {github.needsReconnect ? "Reconnect GitHub" : "Connect GitHub"}
+          </h2>
+          <p className="relative mt-2 max-w-lg text-sm leading-relaxed text-slate-400">
+            {github.needsReconnect
+              ? "GitHub access expired. Reconnect to keep reviewing pull requests."
+              : "Press the button, approve access on GitHub, and you are done. CodeGuard turns on reviews for every repository you administer, and each new pull request is reviewed automatically."}
+          </p>
+          <ol className="relative mt-6 grid max-w-xl gap-3 sm:grid-cols-3">
+            {["Approve on GitHub", "Reviews turn on", "Open a pull request"].map((step, i) => (
+              <li key={step} className="flex items-center gap-2.5 text-xs text-slate-300">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 font-semibold">
+                  {i + 1}
+                </span>
+                {step}
+              </li>
+            ))}
+          </ol>
+          <button
+            onClick={connectGithub}
+            disabled={connecting}
+            className="relative mt-8 flex items-center gap-2.5 rounded-xl bg-white px-5 py-3 text-sm font-semibold text-slate-900 shadow-lg transition hover:bg-slate-200 disabled:opacity-60"
+          >
+            {connecting ? (
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-400 border-t-slate-900" />
+            ) : (
+              <GithubMark size={18} />
+            )}
+            {connecting ? "Opening GitHub..." : github.needsReconnect ? "Reconnect GitHub" : "Connect GitHub"}
+          </button>
+          {githubNotice && (
+            <div className="relative mt-5">
+              <NoticeBar notice={githubNotice} />
+            </div>
+          )}
+          <p className="relative mt-6 text-xs leading-relaxed text-slate-500">
+            CodeGuard only reads pull requests and adds a webhook. It never pushes or edits code.
+            Revoke access any time under GitHub Settings, Applications.
+          </p>
+        </section>
+      );
+    }
+
+    const active = github.activeRepos ?? 0;
+    return (
+      <>
+        <section className="rounded-2xl border border-white/10 bg-gradient-to-b from-white/[0.06] to-white/[0.015] p-6">
+          <div className="flex flex-wrap items-center gap-4">
+            {github.avatarUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={github.avatarUrl} alt="" className="h-14 w-14 rounded-full ring-2 ring-white/10" />
+            ) : (
+              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white/5 ring-2 ring-white/10">
+                <GithubMark size={26} />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="flex items-center gap-2 text-base font-semibold text-white">
+                @{github.login}
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  Connected
+                </span>
+              </p>
+              <p className="mt-1 flex items-center gap-2 text-sm text-slate-400">
+                {syncing ? (
+                  <>
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-indigo-300/30 border-t-indigo-300" />
+                    Turning on reviews for your repositories...
+                  </>
+                ) : (
+                  <>
+                    Reviewing <span className="font-medium text-slate-100">{active}</span>{" "}
+                    {active === 1 ? "repository" : "repositories"} automatically
+                    {(github.pausedRepos ?? 0) > 0 && (
+                      <span className="text-slate-500">· {github.pausedRepos} turned off</span>
+                    )}
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={() => syncRepos({ force: true })}
+                disabled={syncing}
+                className={`${secondaryButton} flex items-center gap-2`}
+              >
+                <Icon name="refresh" size={14} className={syncing ? "animate-spin" : ""} />
+                Sync now
+              </button>
+              <a href="/repositories" className={`${secondaryButton} flex items-center gap-2`}>
+                Manage
+                <Icon name="arrowRight" size={14} />
+              </a>
+            </div>
+          </div>
+
+          <div className="mt-6 divide-y divide-white/10 border-t border-white/10">
+            <SettingRow
+              title="Review all my repositories automatically"
+              description="Turns on reviews for every repository you administer, and for new ones as you create them. Repositories you turn off stay off."
+            >
+              <Toggle
+                label="Review all my repositories automatically"
+                checked={profile?.autoReviewAll ?? true}
+                disabled={!profile || savingAuto}
+                onChange={toggleAutoReview}
+              />
+            </SettingRow>
+            <SettingRow
+              title="Comment on pull requests"
+              description="Post one summary comment on each pull request (as your GitHub account), edited on every new push."
+            >
+              <Toggle
+                label="Comment on pull requests"
+                checked={profile?.commentOnPrs ?? false}
+                disabled={!profile || savingComment}
+                onChange={toggleComment}
+              />
+            </SettingRow>
+          </div>
+
+          {githubNotice && (
+            <div className="mt-4">
+              <NoticeBar notice={githubNotice} />
+            </div>
+          )}
+        </section>
+
+        <Panel danger title="Disconnect GitHub" description="New pull requests stop being reviewed. Your existing reviews stay.">
+          {!confirmDisconnect ? (
+            <button onClick={() => setConfirmDisconnect(true)} className={secondaryButton}>
+              Disconnect GitHub
+            </button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <button onClick={disconnectGithub} disabled={disconnecting} className={dangerButton}>
+                {disconnecting ? "Disconnecting..." : "Yes, disconnect"}
+              </button>
+              <button onClick={() => setConfirmDisconnect(false)} className={secondaryButton}>
+                Cancel
+              </button>
+            </div>
+          )}
+        </Panel>
+      </>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -432,10 +625,15 @@ export default function SettingsPage() {
 
           {tab === "security" && (
             <Panel
-              title="Change password"
-              description="Use at least 8 characters. A longer password is stronger."
+              title={profile && !profile.hasPassword ? "Set a password" : "Change password"}
+              description={
+                profile && !profile.hasPassword
+                  ? "You signed up with GitHub. Set a password to also log in with your email."
+                  : "Use at least 8 characters. A longer password is stronger."
+              }
             >
               <form onSubmit={changePassword} className="max-w-md space-y-4">
+                {profile?.hasPassword !== false && (
                 <Field label="Current password">
                   <input
                     type="password"
@@ -446,6 +644,7 @@ export default function SettingsPage() {
                     className={inputClass}
                   />
                 </Field>
+                )}
                 <Field label="New password">
                   <input
                     type="password"
@@ -468,189 +667,17 @@ export default function SettingsPage() {
                 </Field>
                 <NoticeBar notice={passwordNotice} />
                 <button type="submit" disabled={savingPassword} className={primaryButton}>
-                  {savingPassword ? "Updating..." : "Update password"}
+                  {savingPassword ? "Saving..." : profile?.hasPassword === false ? "Set password" : "Update password"}
                 </button>
                 <p className="text-xs text-slate-500">
                   Changing your password does not sign out other devices. Their sessions end on
-                  their own after at most one hour.
+                  their own within 7 days.
                 </p>
               </form>
             </Panel>
           )}
 
-          {tab === "github" && (
-            <>
-              <Panel
-                title="GitHub connection"
-                description="CodeGuard uses this to read your pull requests."
-              >
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-center gap-4">
-                    {github?.avatarUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={github.avatarUrl}
-                        alt=""
-                        className="h-14 w-14 rounded-full ring-2 ring-white/10"
-                      />
-                    ) : (
-                      <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white/5 text-slate-500 ring-2 ring-white/10">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-                          <path d="M12 .5a11.5 11.5 0 0 0-3.64 22.4c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.24 3.33.95.1-.74.4-1.24.72-1.53-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.18 1.83 1.18 3.09 0 4.42-2.7 5.4-5.27 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z" />
-                        </svg>
-                      </div>
-                    )}
-                    <div>
-                      {!github && <p className="text-sm text-slate-500">Checking...</p>}
-                      {github && !github.connected && (
-                        <>
-                          <p className="text-sm font-medium text-slate-200">Not connected</p>
-                          <p className="text-xs text-slate-500">
-                            Connect GitHub so CodeGuard can review your pull requests.
-                          </p>
-                        </>
-                      )}
-                      {github?.connected && !github.needsReconnect && (
-                        <>
-                          <p className="flex items-center gap-2 text-sm font-medium text-slate-100">
-                            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                            Connected{github.login ? ` as ${github.login}` : ""}
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            The connection renews itself automatically.
-                          </p>
-                        </>
-                      )}
-                      {github?.connected && github.needsReconnect && (
-                        <>
-                          <p className="flex items-center gap-2 text-sm font-medium text-amber-200">
-                            <span className="h-2 w-2 rounded-full bg-amber-400" />
-                            Connection expired
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            Reconnect to keep reviews working.
-                          </p>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={connectGithub}
-                      disabled={connecting || !github}
-                      className={github?.connected && !github.needsReconnect ? secondaryButton : primaryButton}
-                    >
-                      {connecting ? "Opening GitHub..." : githubLabel}
-                    </button>
-                    {github?.connected && (
-                      <button
-                        onClick={() => setConfirmDisconnect(true)}
-                        className={secondaryButton}
-                      >
-                        Disconnect
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {confirmDisconnect && (
-                  <div className="mt-5 rounded-xl border border-amber-400/30 bg-amber-400/10 p-4">
-                    <p className="text-sm text-amber-100">
-                      Disconnect GitHub? New pull requests will not be reviewed until you connect
-                      again. Your existing reviews stay.
-                    </p>
-                    <div className="mt-3 flex gap-2">
-                      <button
-                        onClick={disconnectGithub}
-                        disabled={disconnecting}
-                        className={dangerButton}
-                      >
-                        {disconnecting ? "Disconnecting..." : "Yes, disconnect"}
-                      </button>
-                      <button onClick={() => setConfirmDisconnect(false)} className={secondaryButton}>
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {githubNotice && (
-                  <div className="mt-5">
-                    <NoticeBar notice={githubNotice} />
-                  </div>
-                )}
-
-                <div className="mt-6 grid gap-4 border-t border-white/10 pt-5 sm:grid-cols-2">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      What CodeGuard does
-                    </p>
-                    <ul className="mt-2 space-y-1.5 text-sm text-slate-300">
-                      <li>Reads pull request code and changed files</li>
-                      <li>Receives a webhook when a pull request changes</li>
-                      <li>Never edits or pushes to your repositories</li>
-                    </ul>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Permission note
-                    </p>
-                    <p className="mt-2 text-sm leading-relaxed text-slate-400">
-                      GitHub&apos;s <code className="text-slate-300">repo</code> permission is the
-                      one that allows reading private repositories, and it also covers write
-                      access. CodeGuard only reads. To revoke access at any time, remove the app
-                      under GitHub Settings, Applications.
-                    </p>
-                  </div>
-                </div>
-              </Panel>
-
-              <Panel
-                title="Comment on pull requests"
-                description="Post the review summary on the pull request itself, so your team sees it without opening CodeGuard."
-              >
-                <label className="flex items-center justify-between gap-4">
-                  <span className="text-sm text-slate-300">
-                    Post (and update) one summary comment per pull request
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={profile?.commentOnPrs ?? false}
-                    disabled={!profile || savingComment}
-                    onChange={toggleComment}
-                    className="h-5 w-5 accent-indigo-500"
-                  />
-                </label>
-                <p className="mt-3 text-xs leading-relaxed text-slate-500">
-                  Off by default. The comment is posted as your GitHub account and is edited on every
-                  new push instead of adding a new one.
-                </p>
-              </Panel>
-
-              <Panel
-                title="Turn on reviews"
-                description="No webhook setup needed: CodeGuard adds it to GitHub for you."
-              >
-                <p className="text-sm leading-relaxed text-slate-300">
-                  Open{" "}
-                  <a href="/repositories" className="text-indigo-300 underline underline-offset-2">
-                    Repositories
-                  </a>{" "}
-                  and press <span className="font-medium text-slate-100">Enable reviews</span> on a
-                  repository. After that, every pull request that is opened, reopened, or updated
-                  with new commits is reviewed automatically. You need admin access to the
-                  repository.
-                </p>
-                <p className="mt-3 text-xs leading-relaxed text-slate-500">
-                  Prefer to do it by hand? Add a webhook at{" "}
-                  <span className="font-mono">/api/webhooks/github</span> on your API&apos;s public
-                  address, content type JSON, Pull requests events, with the server&apos;s webhook
-                  secret.
-                </p>
-              </Panel>
-            </>
-          )}
+          {tab === "github" && renderGithubTab()}
 
           {tab === "data" && (
             <>
@@ -683,21 +710,38 @@ export default function SettingsPage() {
                   </button>
                 ) : (
                   <form onSubmit={deleteAccount} className="max-w-md space-y-4">
-                    <Field label="Enter your password to confirm">
-                      <input
-                        type="password"
-                        value={deletePassword}
-                        onChange={(e) => setDeletePassword(e.target.value)}
-                        autoComplete="current-password"
-                        required
-                        className={inputClass}
-                      />
-                    </Field>
+                    {profile?.hasPassword === false ? (
+                      <Field label={`Type ${profile.email} to confirm`}>
+                        <input
+                          value={deleteEmail}
+                          onChange={(e) => setDeleteEmail(e.target.value)}
+                          autoComplete="off"
+                          required
+                          className={inputClass}
+                        />
+                      </Field>
+                    ) : (
+                      <Field label="Enter your password to confirm">
+                        <input
+                          type="password"
+                          value={deletePassword}
+                          onChange={(e) => setDeletePassword(e.target.value)}
+                          autoComplete="current-password"
+                          required
+                          className={inputClass}
+                        />
+                      </Field>
+                    )}
                     <NoticeBar notice={deleteNotice} />
                     <div className="flex gap-2">
                       <button
                         type="submit"
-                        disabled={deleting || !deletePassword}
+                        disabled={
+                          deleting ||
+                          (profile?.hasPassword === false
+                            ? deleteEmail.trim().toLowerCase() !== profile.email
+                            : !deletePassword)
+                        }
                         className={dangerButton}
                       >
                         {deleting ? "Deleting..." : "Permanently delete"}

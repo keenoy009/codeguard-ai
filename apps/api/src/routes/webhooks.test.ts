@@ -93,6 +93,20 @@ describe("GitHub webhook", () => {
     expect(addReviewJob.mock.calls[0][0].userId).toBe("owner-user");
   });
 
+  it("skips draft pull requests", async () => {
+    prismaMock.repository.findMany.mockResolvedValue([{ userId: "u1" }]);
+    const res = await send({ ...payload, pull_request: { ...payload.pull_request, draft: true } });
+    expect(await res.json()).toMatchObject({ queued: false, reason: "draft" });
+    expect(addReviewJob).not.toHaveBeenCalled();
+  });
+
+  it("reviews a draft once it is marked ready for review", async () => {
+    prismaMock.repository.findMany.mockResolvedValue([{ userId: "u1" }]);
+    const res = await send({ ...payload, action: "ready_for_review", pull_request: { ...payload.pull_request, draft: false } });
+    expect((await res.json()).queued).toBe(true);
+    expect(addReviewJob).toHaveBeenCalledTimes(1);
+  });
+
   it("does nothing when nobody has enabled the repository", async () => {
     prismaMock.repository.findMany.mockResolvedValue([]);
     prismaMock.user.findUnique.mockResolvedValue(null);
